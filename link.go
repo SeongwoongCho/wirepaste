@@ -298,10 +298,14 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 			}
 		}
 	}
+	if err := lines.Err(); outcome == nil && err != nil {
+		outcome = &sshError{Code: "remote", Detail: err.Error()}
+	}
 	if outcome != nil {
 		cancel()
 	}
 	in.Close()
+	defer time.AfterFunc(2*heartbeat, cancel).Stop() // the server may close one end and keep the other
 	err = cmd.Wait()
 	switch {
 	case outcome != nil:
@@ -315,7 +319,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 // check looks at the server the way a terminal does and fetches the clipboard once.
 func (l *Link) check(ctx context.Context) (string, error) {
 	t := l.get()
-	out, err := t.run(ctx, t.agent("check"), call{})
+	out, err := t.run(ctx, t.agent("check", l.id), call{})
 	if err != nil {
 		return "", err
 	}

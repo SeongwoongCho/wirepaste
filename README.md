@@ -10,7 +10,7 @@ Over SSH, Claude Code cannot see your clipboard. It answers `no image over SSH �
 wirepaste is a small desktop app that takes this step away. You type the server address once, in a window. After that you just paste.
 
 - **From Windows, macOS and Linux.** Claude Code gets the image itself, not a file path.
-- **In the session you already have open**, tmux included. Nothing to restart.
+- **In the session you already have open**, tmux included. If yours has to log in again once, the window says so.
 - **Nothing to configure.** No port forwarding, no edits to your ssh config, nothing to install on the server by hand.
 
 ## Install
@@ -19,8 +19,8 @@ Get the file for your computer from the [latest release](https://github.com/Seon
 
 | Your computer | File | |
 |---|---|---|
-| Windows 10, 11 | `wirepaste.exe` | Not signed yet: choose **More info**, then **Run anyway** |
-| Linux desktop | `wirepaste-linux-….tar.gz` | Needs `xclip` (X11) or `wl-clipboard` (Wayland) |
+| Windows 10, 11 (x64) | `wirepaste.exe` | Not signed yet: choose **More info**, then **Run anyway** |
+| Linux desktop | `wirepaste-linux-….tar.gz` | Unpack it and run `./wirepaste`. Needs `xclip` (X11) or `wl-clipboard` (Wayland) |
 | macOS 13+ | `wirepaste-mac.zip` | **Preview.** Not signed yet: **System Settings → Privacy & Security → Open Anyway** |
 
 Type what you type after `ssh`, for example `me@gpu-box` or `-p 2222 -i key.pem ubuntu@10.0.0.5`, and press **Connect**.
@@ -39,10 +39,10 @@ Checked against each project's own documentation on 2026-12-24. Something wrong 
 | **Setup** | type the address in a window | a command per host, which needs a `Host` entry in `~/.ssh/config` | a command per host |
 | **Your ssh config** | stays as it is | gets a `RemoteForward` ² | gets a `RemoteForward` |
 | **SSH session that is already open** | keeps working ¹ | open a new one ² | open a new one |
-| **On the server beforehand** | nothing | `curl`, `bash`, `xclip` or `wl-paste` ² | `curl` |
+| **Extra packages on the server** | nothing | `curl`, `bash`, `xclip` or `wl-paste` ² | `curl` |
 | **Codex** | no | **yes** | with a helper command |
 | **Also** | | **text back to your computer, notifications**, opencode, Cursor | **local paste fixes, WSL2** |
-| **Public since** | new | **March 2026** | **April 2026** |
+| **Repository since** | new | **March 2026** | **April 2026** |
 
 ¹ If the server has no suitable folder in your `PATH` yet, start Claude Code again in a new session once. The window tells you.<br>
 ² In the macOS and Linux setup. The Windows default uploads the image over a separate connection and needs none of this.
@@ -60,7 +60,7 @@ clipboard ── wirepaste ════ ssh ════ wl-paste ── Claude 
 
 To read an image, Claude Code on Linux runs a program called `wl-paste`. wirepaste puts its own `wl-paste` into
 `~/.local/bin` on the server. It asks your computer for the image, through an ssh connection that the app keeps open.
-No port is opened anywhere.
+No port is opened on the server.
 
 If several computers are connected to one account, each session gets the clipboard of the computer it came from.
 A test pastes into the latest Claude Code every week, so a change there is noticed early.
@@ -71,7 +71,7 @@ A test pastes into the latest Claude Code every week, so a change there is notic
 not only when you paste.** Connect only to servers you trust.
 
 - Only images are sent, never text. The window counts them, and the log lists every one.
-- If your ssh logs in without a question, that is all the app needs. Otherwise it makes its own key, `~/.ssh/wirepaste_ed25519`. You let it in
+- If your ssh logs in without a question, that is all the app needs. Otherwise it makes its own key, kept in its settings folder. You let it in
   with your password, which is used once and never stored, or by running one line on the server yourself. That key can log in as you.
 - Your ssh agent is not forwarded, even if your ssh config says so.
 - **Uninstall** in the window removes everything from your computer and your servers, except an Alt+V line in Claude Code's `keybindings.json`.

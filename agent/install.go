@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package main
 
@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,6 +42,9 @@ func install(altV, replace, container bool) error {
 		candidates = append(candidates, "/usr/local/bin")
 	}
 	dir, foreign := place(env.Path, shellEnv(false).Path, candidates)
+	if p := filepath.Join(candidates[0], "wl-paste"); dir == "" && foreign == "" && exists(p) && !ours(p) {
+		foreign = p // not in PATH, but still somebody's
+	}
 	if foreign != "" && !replace {
 		res.Foreign = foreign
 		report(res)
@@ -48,6 +52,9 @@ func install(altV, replace, container bool) error {
 	}
 	if foreign != "" {
 		dir = filepath.Dir(foreign)
+		if exists(foreign + backup) {
+			return errors.New(foreign + backup + " is in the way")
+		}
 		if err := os.Rename(foreign, foreign+backup); err != nil {
 			return err
 		}

@@ -116,10 +116,10 @@ const en = {
   where: "Where does Claude Code run?", direct: "On the server itself", directNote: "not in a container",
   user: "User inside the container (only if it is not the default one)",
   fingerprint: "Its key:", trustHint: "Continue if this is your server. ssh remembers it, so you are asked only once.", trust: "Trust this server",
-  jumpKey: "ssh does not know a server on the way to it. Connect once in a terminal, then try again here.",
+  jumpKey: "ssh does not know this server yet, or one on the way to it. Connect once in a terminal, then try again here.",
   password: "SSH password", passphrase: k => `Passphrase of ${k}`,
   login: "Log in", copy: "Copy",
-  once: "Used once and never stored. wirepaste makes a key of its own, ~/.ssh/wirepaste_ed25519, and adds it to your account on the server.",
+  once: "Used once and never stored. wirepaste makes a key of its own and adds it to your account on the server.",
   orLine: "Or let it in yourself: run this line in a terminal on the server, then press Connect again.",
   keysOnly: "This server only accepts SSH keys, and it refused yours. If your key file has another name, type it too: -i path/to/key user@server",
   jumpHost: "Another server is on the way to this one. It has to let you in without a question, so load its key with ssh-add first.",
@@ -132,7 +132,7 @@ const en = {
   confirmUninstall: "Remove wirepaste from this computer and from all connected servers?",
   quitDone: "wirepaste has stopped", quitLead: "Start it again to paste images.",
   removing: "Removing…", removed: "wirepaste is gone from this computer", removedLead: "It is gone from your servers too. Only the Alt+V key binding of Claude Code stays.",
-  left: "These servers could not be cleaned up. Delete there by hand:", leftKey: "the line that ends in “wirepaste” in ~/.ssh/authorized_keys",
+  left: "These servers could not be cleaned up. Delete there by hand:", leftKey: end => `the line with “${end}” in ~/.ssh/authorized_keys`,
   advice: {
     hostkey: "This is the first connection to this server.",
     hostchanged: "The server identifies itself with a different key than before. If it was reinstalled, connect once with ssh in a terminal and follow what it says. If not, do not continue.",
@@ -178,10 +178,10 @@ const ko = {
   where: "Claude Code를 어디에서 쓰나요?", direct: "서버에서 바로", directNote: "컨테이너 아님",
   user: "컨테이너 안의 사용자 (기본 사용자가 아닐 때만)",
   fingerprint: "서버의 키:", trustHint: "내 서버가 맞으면 계속하세요. ssh가 기억하므로 다시 묻지 않습니다.", trust: "이 서버를 신뢰",
-  jumpKey: "이 서버로 가는 길에 있는 다른 서버를 ssh가 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
+  jumpKey: "ssh가 이 서버나 중간에 거치는 서버를 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
   password: "SSH 비밀번호", passphrase: k => `${k}의 암호`,
   login: "로그인", copy: "복사",
-  once: "한 번만 쓰고 저장하지 않습니다. 대신 전용 키 ~/.ssh/wirepaste_ed25519를 만들어 서버 계정에 추가합니다.",
+  once: "한 번만 쓰고 저장하지 않습니다. 대신 전용 키를 만들어 서버 계정에 추가합니다.",
   orLine: "또는 직접 허용할 수도 있습니다. 서버의 터미널에서 이 줄을 실행한 뒤 연결을 다시 누르세요.",
   keysOnly: "이 서버는 SSH 키로만 로그인할 수 있는데, 가진 키를 거부했습니다. 키 파일 이름이 다르면 함께 입력하세요: -i 키파일 user@server",
   jumpHost: "이 서버로 가는 길에 다른 서버가 있습니다. 그 서버는 질문 없이 들어갈 수 있어야 하니, 먼저 ssh-add로 키를 올려 두세요.",
@@ -194,7 +194,7 @@ const ko = {
   confirmUninstall: "이 컴퓨터와 연결된 모든 서버에서 wirepaste를 제거할까요?",
   quitDone: "wirepaste를 종료했습니다", quitLead: "이미지를 붙여넣으려면 다시 실행하세요.",
   removing: "제거하는 중…", removed: "이 컴퓨터에서 wirepaste를 제거했습니다", removedLead: "서버에서도 지웠습니다. Claude Code의 Alt+V 단축키만 남습니다.",
-  left: "아래 서버는 정리하지 못했습니다. 직접 지워 주세요:", leftKey: "~/.ssh/authorized_keys에서 “wirepaste”로 끝나는 줄",
+  left: "아래 서버는 정리하지 못했습니다. 직접 지워 주세요:", leftKey: end => `~/.ssh/authorized_keys에서 “${end}”가 들어 있는 줄`,
   advice: {
     hostkey: "이 서버에 처음 접속합니다.",
     hostchanged: "서버의 키가 예전과 다릅니다. 서버를 다시 설치했다면 터미널에서 ssh로 한 번 접속해 안내를 따르세요. 아니라면 계속하지 마세요.",
@@ -410,14 +410,14 @@ async function test(t) {
   redraw();
 }
 const leftovers = list => el("ul", {}, ...list.map(x => el("li", {}, el("b", { textContent: x.server }), ": ",
-  el("code", { textContent: [x.file && "rm " + x.file, x.key && T.leftKey].filter(Boolean).join(", ") }))));
+  el("code", { textContent: [x.file && "rm " + x.file, x.key && T.leftKey(x.key)].filter(Boolean).join(", ") }))));
 
 async function removeLink(t, name, off) {
   if (!confirm(T.confirmOff(name))) return;
   off.disabled = true;
   await act(async () => {
     const { left } = await api("remove", { id: t.id });
-    if (left.length) alert(T.left + "\n" + left.map(x => [x.server, x.file, x.key && T.leftKey].filter(Boolean).join("\n  ")).join("\n"));
+    if (left.length) alert(T.left + "\n" + left.map(x => [x.server, x.file, x.key && T.leftKey(x.key)].filter(Boolean).join("\n  ")).join("\n"));
   });
 }
 async function quit() {

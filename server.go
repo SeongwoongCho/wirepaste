@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,7 @@ var page string
 type config struct {
 	Computer string   `json:"computer"` // a random name for this computer, see Link.id
 	Targets  []Target `json:"targets"`
-	KeyHosts []Target `json:"keyHosts,omitempty"` // servers that hold the key made by Target.login
+	KeyHosts []Target `json:"keyHosts,omitempty"` // servers that hold this app's own key, or may hold it
 }
 
 type app struct {
@@ -43,7 +44,6 @@ type app struct {
 	keyHosts []Target
 	codes    map[string]time.Time // one-time codes that let a browser window in
 	pending  map[string]string    // fingerprints on display, and the known_hosts lines they stand for
-	offered  []Target             // servers whose user has seen the line that lets this app in
 	problem  string               // the settings could not be saved
 }
 
@@ -117,17 +117,20 @@ func serve(replace bool) error {
 		if err := json.Unmarshal(data, &c); err != nil {
 			log.Println("config:", err)
 			os.Rename(configFile(), configFile()+".damaged")
+			c = config{} // not the half that could be read
 		}
 	}
 	if a.computer = c.Computer; len(a.computer) != 8 {
 		a.computer = random(4)
 	}
 	a.keyHosts = c.KeyHosts
+	a.mu.Lock() // nothing is saved before the list is complete
 	for _, t := range c.Targets {
 		if t.valid() && len(t.ID) == 8 {
 			a.links = append(a.links, startLink(a.computer, t, nil, a.save))
 		}
 	}
+	a.mu.Unlock()
 	data, _ := json.Marshal(instance{a.addr, a.token})
 	if err := writeFile(instanceFile(), data, 0o600); err != nil {
 		return err
@@ -332,7 +335,8 @@ func (a *app) state() object {
 func (a *app) probe(ctx context.Context, t Target, approved string) (any, error) {
 	if approved != "" {
 		a.mu.Lock()
-		line := a.pending[t.Host+" "+approved]
+		line := a.pending[t.endpoint()+approved]
+		delete(a.pending, t.endpoint()+approved)
 		a.mu.Unlock()
 		if line == "" {
 			return nil, &sshError{Code: "input", Detail: approved}
@@ -352,7 +356,7 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 			}
 			e.Fingerprint = fingerprint
 			a.mu.Lock()
-			a.pending[t.Host+" "+fingerprint] = line
+			a.pending[t.endpoint()+fingerprint] = line
 			a.mu.Unlock()
 		case "auth":
 			v := t.effective()
@@ -362,9 +366,7 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 				e.LockedKey = t.lockedKey(v)
 			}
 			if key, err := makeOwnKey(); err == nil {
-				a.mu.Lock()
-				a.offered = append(a.offered, t)
-				a.mu.Unlock()
+				a.rememberKey(t) // the user may run the line and never come back here
 				e.Line = fmt.Sprintf(lineByHand, key)
 			}
 		}
@@ -379,7 +381,7 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 func (a *app) mayHaveKey(t Target) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, k := range append(append([]Target{}, a.keyHosts...), a.offered...) {
+	for _, k := range a.keyHosts {
 		if k.sameServer(t) {
 			return true
 		}
@@ -436,7 +438,8 @@ func (a *app) add(ctx context.Context, t Target, replace, refused bool) error {
 type leftover struct {
 	Server string `json:"server"`
 	File   string `json:"file,omitempty"`
-	Key    bool   `json:"key,omitempty"`
+	Key    string `json:"key,omitempty"` // the end of the app's public key
+	target Target
 }
 
 // remove disconnects a target and cleans up on the server.
@@ -459,7 +462,7 @@ func (a *app) remove(ctx context.Context, id string) (left []leftover) {
 	a.links = kept
 	a.mu.Unlock()
 	a.save()
-	what := leftover{Server: t.name()}
+	what := leftover{Server: t.name(), target: t}
 	if t.Agent != "" {
 		mine, err := t.uninstall(ctx, gone.id)
 		if err != nil {
@@ -468,16 +471,22 @@ func (a *app) remove(ctx context.Context, id string) (left []leftover) {
 		}
 		lastHere = lastHere && !mine
 	}
-	if lastHere {
-		what.Key = !a.dropKey(ctx, t)
+	if lastHere && !a.dropKey(ctx, t) {
+		what.Key = keyEnd()
 	}
-	if what.File != "" || what.Key {
+	if what.File != "" || what.Key != "" {
 		left = append(left, what)
 	}
 	return left
 }
 
-// dropKey removes the app's key from the server if it was ever put there.
+func keyEnd() string {
+	key, _ := publicKey()
+	return key[max(0, len(key)-12):]
+}
+
+// dropKey removes the app's key from the server if it was ever put there. A key that the server refuses is as good as
+// removed.
 func (a *app) dropKey(ctx context.Context, t Target) (clean bool) {
 	a.mu.Lock()
 	hosts := append([]Target{}, a.keyHosts...)
@@ -537,16 +546,20 @@ func (a *app) uninstall(ctx context.Context) []leftover {
 	hosts := append([]Target{}, a.keyHosts...)
 	a.mu.Unlock()
 	for _, t := range hosts { // servers whose setup was never finished, and one more try for the others
+		end, listed := "", false
 		if !a.dropKey(ctx, t) {
-			listed := false
-			for _, x := range left {
-				listed = listed || x.Key && x.Server == Target{Host: t.Host, Port: t.Port}.name()
-			}
-			if !listed {
-				left = append(left, leftover{Server: t.name(), Key: true})
+			end = keyEnd()
+		}
+		for i := range left {
+			if left[i].Key != "" && left[i].target.sameServer(t) {
+				left[i].Key, listed = end, true
 			}
 		}
+		if end != "" && !listed {
+			left = append(left, leftover{Server: t.name(), Key: end})
+		}
 	}
+	left = slices.DeleteFunc(left, func(x leftover) bool { return x.File == "" && x.Key == "" })
 	a.mu.Lock()
 	a.gone = true
 	a.mu.Unlock()

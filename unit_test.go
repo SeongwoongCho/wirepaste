@@ -81,6 +81,9 @@ func TestAskpass(t *testing.T) {
 		{"me@corp@server's password: ", "me@corp@server", true},
 		{strings.Repeat("u", 30) + "@server's password: ", strings.Repeat("u", 40) + "@server", true},
 		{"Password: ", me, true},
+		{"Favourite colour? ", me, false},
+		{"me@code-server's password: ", "me@code-server", true},
+		{"(me@token-otp) Password: ", "me@token-otp", true},
 		{"me@gate's password: ", me, false},
 		{"(me@gate) Password: ", me, false},
 		{"me@server.evil's password: ", me, false},
@@ -120,15 +123,20 @@ func TestCappedOutput(t *testing.T) {
 	}
 }
 
-func TestFirstFile(t *testing.T) {
+func TestKnownHosts(t *testing.T) {
+	const win, lin = `C:\Users\Kim Lee`, "/home/me"
 	for _, c := range [][3]string{
-		{`C:\Users\Kim Lee/.ssh/known_hosts C:\Users\Kim Lee/.ssh/known_hosts2`, `C:\Users\Kim Lee`, "C:/Users/Kim Lee/.ssh/known_hosts"},
-		{`c:\\users\\Kim Lee/.ssh/known_hosts`, `C:\Users\Kim Lee`, "C:/Users/Kim Lee/.ssh/known_hosts"},
-		{"/home/me/.ssh/known_hosts /home/me/.ssh/known_hosts2", "/home/me", "/home/me/.ssh/known_hosts"},
-		{"/etc/hosts_of_mine /x", "/home/me", "/etc/hosts_of_mine"},
-		{"", "/home/me", ""},
+		{`C:\Users\Kim Lee/.ssh/known_hosts C:\Users\Kim Lee/.ssh/known_hosts2`, win, "C:/Users/Kim Lee/.ssh/known_hosts"},
+		{`c:\\users\\Kim Lee/.ssh/known_hosts`, win, "c:/users/Kim Lee/.ssh/known_hosts"},
+		{"/home/me/.ssh/known_hosts /home/me/.ssh/known_hosts2", lin, "/home/me/.ssh/known_hosts"},
+		{"~/.ssh/known_hosts ~/.ssh/known_hosts2", lin, "/home/me/.ssh/known_hosts"},
+		{"", lin, "/home/me/.ssh/known_hosts"},
+		{"/etc/hosts_of_mine", lin, "/etc/hosts_of_mine"},
+		{"/home/me/.ssh/Trusted Hosts", lin, ""}, // one file or two?
+		{"/home/me/a /home/me/b", lin, ""},
+		{os.DevNull, lin, ""},
 	} {
-		if got := firstFile(c[0], c[1]); got != c[2] {
+		if got := knownHosts(c[0], c[1]); got != c[2] {
 			t.Errorf("%q: %q, want %q", c[0], got, c[2])
 		}
 	}

@@ -561,7 +561,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	if got := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys")))); strings.TrimSpace(got) != strings.TrimSpace(keys) {
 		t.Errorf("authorized_keys: %q, before %q", got, keys)
 	}
-	if exists(filepath.Join(pc.home, ".ssh", "wirepaste_ed25519")) {
+	if exists(filepath.Join(pc.home, ".config", "wirepaste")) {
 		t.Error("the app's own key is still there")
 	}
 }

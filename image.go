@@ -42,6 +42,8 @@ var errTooBig = errors.New("the image is too big")
 func readImageFile(p string) ([]byte, error) {
 	if st, err := os.Stat(p); err != nil {
 		return nil, err
+	} else if !st.Mode().IsRegular() {
+		return nil, errors.New("not a file: " + p)
 	} else if st.Size() > maxFile {
 		return nil, errTooBig
 	}

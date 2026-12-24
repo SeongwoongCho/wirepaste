@@ -67,6 +67,9 @@ func (t Target) name() string {
 	return s
 }
 
+// endpoint tells apart what a host key was approved for.
+func (t Target) endpoint() string { return t.Host + " " + strconv.Itoa(t.Port) + " " + t.Jump + " " }
+
 func (t Target) sameServer(o Target) bool {
 	return t.Host == o.Host && t.Port == o.Port && t.Jump == o.Jump
 }
@@ -347,13 +350,17 @@ func (t *Target) install(ctx context.Context, replace bool) (warnings []string, 
 func (t Target) uninstall(ctx context.Context, id string) (mine bool, err error) {
 	out, err := t.run(ctx, t.agent("uninstall", id), call{limit: 30 * time.Second})
 	var e *sshError
-	if errors.As(err, &e) && e.missing() {
-		return false, nil
+	if errors.As(err, &e) && (e.Exit == 127 || t.Container != "" && e.missing()) {
+		return false, nil // gone already
+	}
+	if err != nil {
+		return false, err
 	}
 	var res struct{ Mine bool }
-	text, _ := marked(out)
-	json.Unmarshal([]byte(text), &res)
-	return res.Mine, err
+	if text, _ := marked(out); json.Unmarshal([]byte(text), &res) != nil {
+		return false, &sshError{Code: "remote", Detail: "unexpected answer: " + out}
+	}
+	return res.Mine, nil
 }
 
 // missing means that the shell on the server did not find our program, e.g. because a container was recreated.

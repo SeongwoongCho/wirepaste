@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 package main
 
@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestWithAltV(t *testing.T) {
@@ -69,6 +70,27 @@ func TestBindAltVKeepsLinkAndMode(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".*")); len(left) != 0 {
 		t.Error("left behind:", left)
+	}
+}
+
+func TestSharedHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	os.MkdirAll(cacheDir(), 0o700)
+	const me, other = "0a0a0a0a-", "0b0b0b0b-"
+	put := func(name string, age time.Duration) {
+		p := filepath.Join(cacheDir(), name)
+		os.WriteFile(p, nil, 0o600)
+		os.Chtimes(p, time.Now().Add(-age), time.Now().Add(-time.Hour))
+	}
+	put(hostTag()+"11111111-"+me+"00000001", 0)
+	put("ffffffff-11111111-"+me+"00000002", time.Hour) // died long ago
+	if n := elsewhere(""); n != 0 {
+		t.Error("nobody is connected elsewhere, but it says", n)
+	}
+	put("ffffffff-11111111-"+me+"00000003", 5*time.Second)
+	put("ffffffff-11111111-"+other+"00000004", 5*time.Second)
+	if all, others := elsewhere(""), elsewhere(me[:8]); all != 2 || others != 1 {
+		t.Error(all, others)
 	}
 }
 

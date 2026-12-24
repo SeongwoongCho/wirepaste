@@ -14,7 +14,8 @@ import (
 )
 
 // ownKey is the key that this app makes for itself when the user logs in with a password or a passphrase.
-func ownKey() string { return filepath.Join(sshDir(), "wirepaste_ed25519") }
+// It lives in the app's own folder, so it can never be mistaken for a key of the user.
+func ownKey() string { return filepath.Join(appDir(), "wirepaste_ed25519") }
 
 // effective is what ssh makes of the target after reading the user's config (ssh -G).
 func (t Target) effective() map[string][]string {
@@ -79,9 +80,9 @@ func (t Target) hostKey(ctx context.Context) (fingerprint, lines string) {
 
 // trust writes exactly the key that the user has seen and approved.
 func (t Target) trust(line string) error {
-	file := firstFile(first(t.effective()["userknownhostsfile"]), homeDir())
-	if !filepath.IsAbs(file) || file == os.DevNull {
-		file = filepath.Join(sshDir(), "known_hosts")
+	file := knownHosts(first(t.effective()["userknownhostsfile"]), homeDir())
+	if !filepath.IsAbs(file) {
+		return &sshError{Code: "hostkey"} // the window sends the user to a terminal
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
@@ -101,15 +102,25 @@ func (t Target) trust(line string) error {
 	return err
 }
 
-// firstFile takes the first name from a list that ssh -G prints. It separates them with spaces and does not quote
-// them, although a home folder like C:\Users\Kim Lee has a space of its own.
-func firstFile(list, home string) string {
+// knownHosts takes the file to write to from the list that ssh -G prints. ssh separates the names with spaces and does
+// not quote them, although a home folder like C:\Users\Kim Lee has a space of its own. So it only knows the usual two
+// files and a single one without spaces, and returns "" for everything else.
+func knownHosts(list, home string) string {
 	slashes := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, `\`, "/"), "//", "/") }
-	list, home = slashes(list), slashes(home)
-	if len(list) > len(home) && strings.EqualFold(list[:len(home)], home) {
-		return home + first(strings.Fields(list[len(home):]))
+	home = slashes(home)
+	list = strings.ReplaceAll(slashes(list), "~/", home+"/")
+	usual := home + "/.ssh/known_hosts"
+	if list == "" || strings.EqualFold(list, usual+" "+usual+"2") {
+		return usual
 	}
-	return expandHome(first(strings.Fields(list)))
+	rest := list
+	if len(list) > len(home) && strings.EqualFold(list[:len(home)], home) {
+		rest = list[len(home):]
+	}
+	if strings.Contains(rest, " ") || rest == os.DevNull {
+		return ""
+	}
+	return list
 }
 
 // ---- password or passphrase, once ----
@@ -161,7 +172,7 @@ func publicKey() (string, error) {
 
 func makeOwnKey() (public string, err error) {
 	if !exists(ownKey()) {
-		if err := os.MkdirAll(sshDir(), 0o700); err != nil {
+		if err := os.MkdirAll(appDir(), 0o700); err != nil {
 			return "", err
 		}
 		cmd := exec.Command(sshTool("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "wirepaste", "-f", ownKey())
@@ -205,7 +216,11 @@ func (t *Target) login(ctx context.Context, secret string, passphrase bool, regi
 	// One or the other: the server must never see a passphrase.
 	opts := []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive"}
 	if passphrase {
-		env = append(env, "WIREPASTE_KEY="+t.lockedKey(v))
+		locked := t.lockedKey(v)
+		if locked == "" {
+			return &sshError{Code: "auth"}
+		}
+		env = append(env, "WIREPASTE_KEY="+locked)
 		opts = []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "PreferredAuthentications=publickey"}
 	}
 	plain := *t
@@ -236,26 +251,32 @@ func askpass(prompt string, env func(string) string) (answer string, ok bool) {
 	if key := env("WIREPASTE_KEY"); key != "" {
 		return answerIf(strings.HasPrefix(p, "enter passphrase for ") && strings.Contains(p, strings.ToLower(filepath.Base(key))+"'"), secret)
 	}
-	for _, word := range []string{"yes/no", "passphrase", "code", "token", "otp", "one-time", "new password"} {
-		if strings.Contains(p, word) {
-			return "", false
-		}
-	}
 	for _, name := range strings.Split(strings.ToLower(env("WIREPASTE_FOR")), "\n") {
-		user, host, _ := strings.Cut(name, "@")
-		if i := strings.LastIndex(name, "@"); i >= 0 {
-			user, host = name[:i], name[i+1:]
+		at := strings.LastIndex(name, "@")
+		if at < 0 {
+			continue
 		}
-		// ssh before 9.0 cuts long names in this question
-		if strings.HasPrefix(p, user+"@"+host+"'s password:") || strings.HasPrefix(p, "("+user+"@"+host+") ") ||
-			strings.HasPrefix(p, fmt.Sprintf("%.30s@%.128s's password:", user, host)) {
+		user, host := name[:at], name[at+1:]
+		if strings.HasPrefix(p, name+"'s password:") ||
+			strings.HasPrefix(p, fmt.Sprintf("%.30s@%.128s's password:", user, host)) { // ssh before 9.0 cuts long names
 			return secret, true
 		}
+		if question, ok := strings.CutPrefix(p, "("+name+") "); ok {
+			return answerIf(!wantsMore(question), secret)
+		}
 	}
-	if strings.Contains(p, "'s password:") || strings.HasPrefix(p, "(") && strings.Contains(p, "@") {
-		return "", false
+	// Older versions of ssh pass on "Password: " without saying who asks. There is no other server in between.
+	return answerIf(strings.HasPrefix(p, "password") && !wantsMore(p), secret)
+}
+
+// wantsMore recognises questions that a password does not answer.
+func wantsMore(question string) bool {
+	for _, word := range []string{"yes/no", "passphrase", "code", "token", "otp", "one-time", "new password"} {
+		if strings.Contains(question, word) {
+			return true
+		}
 	}
-	return secret, true // "Password: ", from versions of ssh that do not say whose; there is no server in between
+	return false
 }
 
 func answerIf(ok bool, secret string) (string, bool) {

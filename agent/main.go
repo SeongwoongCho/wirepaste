@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build linux
 
 // This is the program the desktop app puts on the server, as ~/.local/bin/wl-paste.
 //
@@ -69,7 +69,7 @@ func main() {
 	case "install":
 		err = install(has(args, "altv"), has(args, "replace"), has(args, "container"))
 	case "check":
-		err = check()
+		err = check(connection(args))
 	case "env": // started by shellEnv through the user's shell
 		report(environment{filepath.SplitList(os.Getenv("PATH")), os.Getenv("CLAUDE_CONFIG_DIR")})
 	case "version":
@@ -259,7 +259,8 @@ func run(id string, age time.Duration) error {
 	os.Chmod(cacheDir(), 0o700)
 	removeDead()
 	name := hostTag() + clientTag() + id
-	l, err := listen(name, time.Now().Add(-age))
+	since := time.Now().Add(-age)
+	l, err := listen(name, since)
 	if err != nil {
 		return err
 	}
@@ -324,6 +325,7 @@ func run(id string, age time.Duration) error {
 			if !stillMine() || !exists(self) {
 				return errors.New("this connection was replaced or its files were removed")
 			}
+			os.Chtimes(sock, time.Now(), since) // the first time says "alive" to servers that share this home folder
 			if n := others(id[:8]); n != peers {
 				peers = n
 				fmt.Printf("PEERS %d\n", n)
@@ -351,7 +353,7 @@ func listen(name string, since time.Time) (net.Listener, error) {
 	}
 	l.SetUnlinkOnClose(false)
 	os.Chmod(from, 0o600)
-	os.Chtimes(from, since, since)
+	os.Chtimes(from, time.Now(), since)
 	if err := os.Rename(from, filepath.Join(cacheDir(), name)); err != nil {
 		os.Remove(from)
 		return nil, err
@@ -426,7 +428,7 @@ func wlPaste(args []string) {
 	if verb == "" {
 		fatal("only --list-types and --type image/... are supported")
 	}
-	payload, err := query(verb)
+	payload, err := query(verb, "")
 	switch {
 	case err != nil:
 		fatal(err)
@@ -446,10 +448,13 @@ func wlPaste(args []string) {
 	}
 }
 
-// query asks the first computer that is there. It never moves on to another one after that: a paste must not
+// query asks the first computer that is there, or the connection with the given id. It never moves on to another one after that: a paste must not
 // return a picture from somewhere else because the right computer was slow.
-func query(verb string) (string, error) {
+func query(verb, id string) (string, error) {
 	for _, name := range links() {
+		if !strings.HasSuffix(name, id) {
+			continue
+		}
 		c, err := dial(name)
 		if err != nil {
 			continue
@@ -482,7 +487,7 @@ func ours(p string) bool {
 
 // ---- check ----
 
-func check() error {
+func check(id string) error {
 	var res struct {
 		Path  string `json:"path"` // the wl-paste that a new terminal finds
 		Ours  bool   `json:"ours"`
@@ -495,7 +500,7 @@ func check() error {
 			break
 		}
 	}
-	payload, err := query("GET")
+	payload, err := query("GET", id)
 	data, _ := base64.StdEncoding.DecodeString(payload)
 	switch {
 	case err != nil:
@@ -511,6 +516,23 @@ func check() error {
 
 // ---- uninstall ----
 
+// elsewhere counts the live connections on other servers that share this home folder, except those of one computer.
+// Their sockets cannot be reached from here, so the access time has to do.
+func elsewhere(except string) (n int) {
+	entries, _ := os.ReadDir(cacheDir())
+	for _, e := range entries {
+		p := filepath.Join(cacheDir(), e.Name())
+		id := e.Name()[min(len(e.Name()), 2*len(hostTag())):]
+		if !okID.MatchString(id) || strings.HasPrefix(e.Name(), hostTag()) || except != "" && strings.HasPrefix(id, except) {
+			continue
+		}
+		if used, err := accessed(p); err == nil && time.Since(used) < 2*time.Minute {
+			n++
+		}
+	}
+	return n
+}
+
 func uninstall(id string) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -520,8 +542,8 @@ func uninstall(id string) error {
 		Kept bool `json:"kept"` // another connection still needs the file
 		Mine bool `json:"mine"` // and one of them comes from the same computer, by another address
 	}
-	all := others(id)
-	res.Kept, res.Mine = all > 0, all > others(id[:8])
+	all := others(id) + elsewhere("")
+	res.Kept, res.Mine = all > 0, all > others(id[:8])+elsewhere(id[:8])
 	if !res.Kept {
 		if err := os.Remove(self); err != nil {
 			return err
@@ -529,8 +551,11 @@ func uninstall(id string) error {
 		if exists(self + backup) {
 			os.Rename(self+backup, self)
 		}
-		for _, name := range links() {
-			os.Remove(filepath.Join(cacheDir(), name))
+		entries, _ := os.ReadDir(cacheDir())
+		for _, e := range entries { // nobody listens on any of them any more
+			if e.Type()&os.ModeSocket != 0 {
+				os.Remove(filepath.Join(cacheDir(), e.Name()))
+			}
 		}
 		os.Remove(cacheDir())
 	}

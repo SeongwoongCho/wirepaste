@@ -34,9 +34,10 @@ func sameUser(client, server string) bool {
 	if err != nil {
 		return true
 	}
+	mapped, _ := os.ReadFile("/proc/net/tcp6") // has the same address behind a longer prefix
 	from, to := procAddr(client), procAddr(server)
-	for _, line := range strings.Split(string(data), "\n") {
-		if f := strings.Fields(line); len(f) > 7 && f[1] == from && f[2] == to {
+	for _, line := range strings.Split(string(data)+string(mapped), "\n") {
+		if f := strings.Fields(line); len(f) > 7 && strings.HasSuffix(f[1], from) && strings.HasSuffix(f[2], to) {
 			return f[7] == fmt.Sprint(os.Getuid())
 		}
 	}
