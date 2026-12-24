@@ -100,7 +100,7 @@ const en = {
   empty: "Paste images into Claude Code on your server",
   emptyLead: "Type the address you use with ssh. After that, an image you copy here can be pasted there.",
   live: key => `Copy an image, then press ${key} in Claude Code`,
-  waiting: "Not connected yet",
+  waiting: "Not connected",
   lead: "You can close this window. wirepaste keeps running and starts again when you log in.",
   missing: p => `wirepaste needs the ${p} package to read your clipboard. Install it; no restart needed.`,
   problem: "The settings could not be saved:",
@@ -109,7 +109,7 @@ const en = {
   states: { connected: "Connected", connecting: "Connecting…", error: "Not connected" },
   sent: (n, at) => `${n} image${n === 1 ? "" : "s"} sent, the last at ${at}`,
   test: "Test", disconnect: "Disconnect", tryNow: "Try now", retrying: "wirepaste keeps trying.",
-  peers: "Another computer is connected to this account as well. Each one normally pastes its own images. Inside a container or behind a jump host the server cannot tell them apart and asks the one you came to last.",
+  peers: "Another computer is connected to this account as well. Each one normally pastes its own images. If they share one network address, or in a container or behind a jump host, the server cannot tell them apart and asks the one you came to last.",
   prefer: "Use this computer",
   add: "Add another server", cancel: "Cancel", quit: "Quit", uninstall: "Uninstall",
   loggingIn: "Logging in…", installing: "Setting up the server…", registering: "Logging in once…", testing: "Testing…",
@@ -118,7 +118,7 @@ const en = {
   fingerprint: "Its key:", trustHint: "Continue if this is your server. ssh remembers it, so you are asked only once.", trust: "Trust this server",
   jumpKey: "ssh does not know this server yet, or one on the way to it. Connect once in a terminal, then try again here.",
   password: "SSH password", passphrase: k => `Passphrase of ${k}`,
-  login: "Log in", copy: "Copy",
+  login: "Log in", copy: "Copy", copied: "Copied", again: "Log in again", wrong: "That did not work. Try again.",
   once: "Used once and never stored. wirepaste makes a key of its own and adds it to your account on the server.",
   orLine: "Or let it in yourself: run this line in a terminal on the server, then press Connect again.",
   keysOnly: "This server only accepts SSH keys, and it refused yours. If your key file has another name, type it too: -i path/to/key user@server",
@@ -159,10 +159,10 @@ const en = {
   },
 };
 const ko = {
-  empty: "서버의 Claude Code에 이미지를 붙여넣으세요",
+  empty: "서버의 Claude\u00a0Code에 이미지를 붙여넣으세요",
   emptyLead: "ssh로 접속할 때 쓰는 주소를 입력하세요. 그다음부터 이 컴퓨터에서 복사한 이미지를 서버에서 붙여넣을 수 있습니다.",
-  live: key => `이미지를 복사하고 Claude Code에서 ${key}를 누르세요`,
-  waiting: "아직 연결되지 않았습니다",
+  live: key => `이미지를 복사하고 Claude\u00a0Code에서 ${key}를 누르세요`,
+  waiting: "연결되어 있지 않습니다",
   lead: "이 창은 닫아도 됩니다. wirepaste는 계속 실행되고, 로그인할 때 자동으로 시작합니다.",
   missing: p => `클립보드를 읽으려면 ${p} 패키지가 필요합니다. 설치하면 바로 적용됩니다.`,
   problem: "설정을 저장하지 못했습니다:",
@@ -171,7 +171,7 @@ const ko = {
   states: { connected: "연결됨", connecting: "연결 중…", error: "연결 안 됨" },
   sent: (n, at) => `이미지 ${n}장 보냄, 마지막 ${at}`,
   test: "테스트", disconnect: "연결 해제", tryNow: "지금 다시 시도", retrying: "자동으로 계속 시도합니다.",
-  peers: "다른 컴퓨터도 이 계정에 연결되어 있습니다. 보통은 각자 자기 이미지를 붙여넣습니다. 컨테이너 안이거나 점프 호스트를 거치면 서버가 둘을 구별하지 못해, 마지막에 쓰기 시작한 컴퓨터의 이미지를 가져옵니다.",
+  peers: "다른 컴퓨터도 이 계정에 연결되어 있습니다. 보통은 각자 자기 이미지를 붙여넣습니다. 같은 공유기나 VPN 뒤에 있거나, 컨테이너 안이거나, 점프 호스트를 거치면 서버가 둘을 구별하지 못해, 마지막에 쓰기 시작한 컴퓨터의 이미지를 가져옵니다.",
   prefer: "이 컴퓨터 사용",
   add: "서버 추가", cancel: "취소", quit: "종료", uninstall: "제거",
   loggingIn: "로그인하는 중…", installing: "서버를 준비하는 중…", registering: "한 번 로그인하는 중…", testing: "테스트하는 중…",
@@ -180,7 +180,7 @@ const ko = {
   fingerprint: "서버의 키:", trustHint: "내 서버가 맞으면 계속하세요. ssh가 기억하므로 다시 묻지 않습니다.", trust: "이 서버를 신뢰",
   jumpKey: "ssh가 이 서버나 중간에 거치는 서버를 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
   password: "SSH 비밀번호", passphrase: k => `${k}의 암호`,
-  login: "로그인", copy: "복사",
+  login: "로그인", copy: "복사", copied: "복사됨", again: "다시 로그인", wrong: "맞지 않습니다. 다시 입력하세요.",
   once: "한 번만 쓰고 저장하지 않습니다. 대신 전용 키를 만들어 서버 계정에 추가합니다.",
   orLine: "또는 직접 허용할 수도 있습니다. 서버의 터미널에서 이 줄을 실행한 뒤 연결을 다시 누르세요.",
   keysOnly: "이 서버는 SSH 키로만 로그인할 수 있는데, 가진 키를 거부했습니다. 키 파일 이름이 다르면 함께 입력하세요: -i 키파일 user@server",
@@ -285,6 +285,7 @@ function card(t) {
     parts.push(note(advice(t.error) + (foreign ? " " + T.replaceHint : deleted ? "" : " " + T.retrying), detail(t.error),
       foreign ? button(T.replace, () => act(() => api("add", { target: t.target, replace: true })))
         : deleted ? button(T.reinstall, () => act(() => api("add", { target: t.target })))
+        : t.error.code === "auth" ? button(T.again, () => { adding = true; draw(); $("host").value = address = t.address; probe(); })
         : button(T.tryNow, () => act(() => api("retry", { id: t.id })))));
   }
   if (t.state === "connected") {
@@ -306,7 +307,7 @@ function draw() {
   $("hosts").replaceChildren(...state.hosts.map(h => el("option", { value: h })));
   $("footer").replaceChildren(...[
     any && !adding ? button(T.add, () => { adding = true; say(); draw(); $("host").focus(); }, "text") : null,
-    any && adding ? button(T.cancel, () => { adding = false; draw(); }, "text") : null,
+    any && adding ? button(T.cancel, () => { adding = false; say(); draw(); }, "text") : null,
     button(T.quit, quit, "text"), button(T.uninstall, uninstall, "text"),
   ].filter(Boolean));
 }
@@ -346,16 +347,17 @@ let address = "";
 $("server").onsubmit = e => { e.preventDefault(); address = $("host").value.trim(); probe(); };
 $("host").oninput = () => say(); // an answer about one server must not be used for another
 
-const probe = (trust = "", user = "") => busy(T.loggingIn, async () => {
-  const r = await api("probe", { address, trust, user });
+const probe = (trust = "") => busy(T.loggingIn, async () => {
+  const r = await api("probe", { address, trust });
   if (!r.containers.length) return install(r.target, false, r.refused);
-  const inside = el("input", { id: "user", className: "mono", autocapitalize: "off", spellcheck: false, value: user });
+  const inside = el("input", { id: "user", className: "mono", autocapitalize: "off", spellcheck: false });
   const choice = (name, about, target) => el("button", { type: "button", onclick: () => busy(T.installing, () => install(target())) },
     el("span", { className: "mono", textContent: name }), el("small", { textContent: about }));
-  say(el("section", {}, el("h2", { textContent: T.where }), el("div", { className: "choices" },
-    choice(T.direct, T.directNote, () => ({ ...r.target, user: "" })),
-    ...r.containers.map(c => choice(c.name, c.image, () => ({ ...r.target, engine: r.engine, container: c.name, user: inside.value.trim() })))),
-    el("div", { className: "field" }, el("label", { htmlFor: "user", textContent: T.user }), inside)));
+  say(el("section", {}, el("h2", { textContent: T.where }),
+    el("div", { className: "field" }, el("label", { htmlFor: "user", textContent: T.user }), inside),
+    el("div", { className: "choices" },
+      choice(T.direct, T.directNote, () => ({ ...r.target, user: "" })),
+      ...r.containers.map(c => choice(c.name, c.image, () => ({ ...r.target, engine: r.engine, container: c.name, user: inside.value.trim() }))))));
 });
 
 async function install(target, replace = false, refused = false) {
@@ -368,7 +370,10 @@ async function install(target, replace = false, refused = false) {
   await redraw();
 }
 
+let refused = null; // what probe said about the login, while the user tries to get in
 function failed(e) {
+  if (e.code === "auth" && !e.line && refused) e = { ...refused, wrong: true };
+  refused = e.code === "auth" ? e : null;
   if (e.code === "hostkey" && e.fingerprint) {
     say(note(advice(e), el("p", {}, T.fingerprint + " ", el("code", { textContent: e.fingerprint })),
       el("p", { className: "hint", textContent: T.trustHint }), button(T.trust, () => probe(e.fingerprint))));
@@ -385,7 +390,7 @@ function failed(e) {
       };
       return form;
     };
-    say(note(advice(e), e.lockedKey ? ask(T.passphrase(e.lockedKey), true) : "", e.password ? ask(`${T.password} (${address})`, false) : "",
+    say(note(e.wrong ? T.wrong : advice(e), e.lockedKey ? ask(T.passphrase(e.lockedKey), true) : "", e.password ? ask(`${T.password} (${address})`, false) : "",
       el("p", { className: "hint", textContent: T.once })), ...byHand(e));
     $("result").querySelector("input").focus();
   } else {
@@ -394,7 +399,7 @@ function failed(e) {
 }
 
 // The way in without giving a password to this window.
-const byHand = e => e.line ? [note(T.orLine, el("pre", { className: "mono", textContent: e.line }), button(T.copy, () => navigator.clipboard.writeText(e.line), "plain"))] : [];
+const byHand = e => e.line ? [note(T.orLine, el("pre", { className: "mono", textContent: e.line }), button(T.copy, ev => navigator.clipboard.writeText(e.line).then(() => { ev.target.textContent = T.copied; }), "plain"))] : [];
 
 // ---- existing connections ----
 

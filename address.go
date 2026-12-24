@@ -10,6 +10,21 @@ import (
 
 var hostPort = regexp.MustCompile(`^([^:]+|.*\[[^\]]+\]):(\d+)$`)
 
+// address is the opposite of parseAddress.
+func (t Target) address() string {
+	s := ""
+	if t.Port != 0 {
+		s += "-p " + strconv.Itoa(t.Port) + " "
+	}
+	if t.Key != "" {
+		s += `-i "` + t.Key + `" `
+	}
+	if t.Jump != "" {
+		s += "-J " + t.Jump + " "
+	}
+	return s + t.Host
+}
+
 // parseAddress understands what people type after ssh, including "ssh" itself: -p, -i, -l, -J, host:port and
 // ssh:// addresses. Options that do not matter for a second connection are dropped.
 func parseAddress(text string) (t Target, problem string) {
@@ -18,11 +33,14 @@ func parseAddress(text string) (t Target, problem string) {
 		words = words[1:]
 	}
 	login := ""
-	for i := 0; i < len(words) && t.Host == ""; i++ {
+	for i := 0; i < len(words); i++ {
 		w := words[i]
 		if len(w) < 2 || w[0] != '-' {
+			if t.Host != "" {
+				break // the command to run there
+			}
 			t.Host = w
-			break
+			continue
 		}
 		const flags, withValue = "46AaCfGgKkMNnqsTtVvXxYy", "BbcDEeFIiJLlmOopQRSWw"
 		for w = w[1:]; w != "" && strings.ContainsRune(flags, rune(w[0])); {

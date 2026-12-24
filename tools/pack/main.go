@@ -1,6 +1,9 @@
-// pack turns the plain binaries into the downloads: a tar.gz per Linux architecture and one universal .app for
-// macOS. The same binaries always give the same bytes, so anybody can check a release.
-// usage: pack <version> <dist> <folder with linux-amd64, linux-arm64, mac-amd64, mac-arm64>
+// pack compresses the program for the server and turns the plain binaries into the downloads: a tar.gz per Linux
+// architecture and one universal .app for macOS. The same input always gives the same bytes, on every system, so
+// anybody can check a release.
+//
+//	pack agent <binary> <gz file>
+//	pack downloads <version> <dist> <folder with linux-amd64, linux-arm64, mac-amd64, mac-arm64>
 package main
 
 import (
@@ -16,7 +19,17 @@ import (
 )
 
 func main() {
-	version, dist, from := os.Args[1], os.Args[2], os.Args[3]
+	if os.Args[1] == "agent" {
+		var b bytes.Buffer
+		z, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
+		check(err)
+		_, err = z.Write(read(os.Args[2]))
+		check(err)
+		check(z.Close())
+		check(os.WriteFile(os.Args[3], b.Bytes(), 0o644))
+		return
+	}
+	version, dist, from := os.Args[2], os.Args[3], os.Args[4]
 	for _, arch := range []string{"amd64", "arm64"} {
 		var b bytes.Buffer
 		z := gzip.NewWriter(&b)

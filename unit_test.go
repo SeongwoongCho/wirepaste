@@ -41,14 +41,20 @@ func TestParseAddress(t *testing.T) {
 		"ssh -l me server":               {Host: "me@server"},
 		"ssh -J jump@gate,b me@server":   {Host: "me@server", Jump: "jump@gate,b"},
 		"ssh -tt -A me@server tmux a":    {Host: "me@server"},
+		"me@server -p 2222":              {Host: "me@server", Port: 2222},
+		"me@server -A -p 22 tmux -x 3":   {Host: "me@server", Port: 22},
 		"ssh -AXp 22 me@server":          {Host: "me@server", Port: 22},
 		`ssh -i "my key.pem" me@server`:  {Host: "me@server", Key: key},
 		`ssh -i '~/.ssh/my key.pem' x`:   {Host: "x", Key: key},
 		"ssh -L 80:localhost:80 me@host": {Host: "me@host"},
 		`CORP\me@server`:                 {Host: `CORP\me@server`},
 	} {
-		if got, problem := parseAddress(in); got != want || problem != "" {
+		got, problem := parseAddress(in)
+		if got != want || problem != "" {
 			t.Errorf("%q: got %+v %q", in, got, problem)
+		}
+		if again, _ := parseAddress(got.address()); again != got {
+			t.Errorf("%q turned into %q", in, got.address())
 		}
 	}
 	for _, in := range []string{"", "ssh", "ssh -p", "ssh -p x host", "ssh -i missing.pem host", "ssh -o ProxyCommand=x host",

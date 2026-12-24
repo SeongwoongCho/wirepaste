@@ -33,6 +33,10 @@ jobs:
           codesign --force --sign - app/wirepaste.app
           codesign --verify --strict --verbose=2 app/wirepaste.app
           rm dist/wirepaste-mac.zip && ditto -c -k --norsrc --keepParent app/wirepaste.app dist/wirepaste-mac.zip
+          ditto -x -k dist/wirepaste-mac.zip again && codesign --verify --strict again/wirepaste.app
+          for half in arm64 x86_64; do
+            test "$(arch -$half again/wirepaste.app/Contents/MacOS/wirepaste --version)" = "$GITHUB_REF_NAME"
+          done
       - run: cd dist && shasum -a 256 * | tee SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: { subject-path: dist/* }

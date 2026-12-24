@@ -151,8 +151,11 @@ func (a *app) redeem(code string, r *http.Request) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	expires, ok := a.codes[code]
+	if !ok || !sameUser(r.RemoteAddr, a.addr) { // another user cannot use up the code either
+		return ""
+	}
 	delete(a.codes, code)
-	if !ok || time.Now().After(expires) || !sameUser(r.RemoteAddr, a.addr) {
+	if time.Now().After(expires) {
 		return ""
 	}
 	return a.token
@@ -226,7 +229,6 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 type request struct {
 	Address string `json:"address"` // probe, login: what the user typed
-	User    string `json:"user"`    // probe: user inside a container
 	Trust   string `json:"trust"`   // probe: the fingerprint the user approved
 	Target  Target `json:"target"`  // add: what probe returned
 	Secret  string `json:"secret"`  // login: password, or the passphrase of the user's key
@@ -259,7 +261,7 @@ func (a *app) do(action string, req request) (any, error) {
 		return object{"url": a.windowURL()}, nil
 	case "probe":
 		t, problem := parseAddress(req.Address)
-		if t.User = strings.TrimSpace(req.User); problem != "" || !t.valid() {
+		if problem != "" {
 			return nil, &sshError{Code: "input", Detail: problem}
 		}
 		return a.probe(ctx, t, req.Trust)
@@ -318,7 +320,7 @@ func (a *app) state() object {
 	for _, l := range links {
 		l.mu.Lock()
 		o := object{"id": l.target.ID, "server": Target{Host: l.target.Host, Port: l.target.Port}.name(),
-			"container": l.target.Container, "state": l.state, "sent": l.sent, "peers": l.peers, "warnings": l.warnings, "target": l.target}
+			"container": l.target.Container, "state": l.state, "sent": l.sent, "peers": l.peers, "warnings": l.warnings, "target": l.target, "address": l.target.address()}
 		if l.err != nil {
 			o["error"] = l.err
 		}

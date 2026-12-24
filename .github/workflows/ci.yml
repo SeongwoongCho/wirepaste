@@ -49,7 +49,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: .go-version, cache: false }
-      - run: ./build.sh agents
+      - run: ./build.sh v0.0.0 && go vet . && go test -v .
         shell: bash
-      - run: go vet . && go test -v .
+      - name: Install, start and remove the real download
         shell: bash
+        run: |
+          file=$PWD/dist/wirepaste.exe
+          if [ "$RUNNER_OS" = macOS ]; then
+            ditto -x -k dist/wirepaste-mac.zip "$RUNNER_TEMP/app" && codesign --force --sign - "$RUNNER_TEMP/app/wirepaste.app"
+            file=$RUNNER_TEMP/app/wirepaste.app/Contents/MacOS/wirepaste
+            for half in arm64 x86_64; do test "$(arch -$half "$file" --version)" = v0.0.0; done
+          else
+            file=$(cygpath -w "$file")
+          fi
+          WIREPASTE_DOWNLOAD=$file WIREPASTE_VERSION=v0.0.0 go test -count=1 -v -run Download .

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SeongwoongCho/wirepaste/wire"
@@ -98,6 +99,11 @@ func (l *Link) loop(ctx context.Context) {
 		}
 		if ctx.Err() != nil {
 			return
+		}
+		if err.Code == "anew" {
+			fails = 0
+			l.set("connecting", nil)
+			continue
 		}
 		if connected && time.Since(begin) > time.Minute {
 			fails = 0
@@ -223,6 +229,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 	tooSlow := time.AfterFunc(patience, cancel)
 	defer tooSlow.Stop()
 
+	var anew atomic.Bool // this connection ends on purpose, to make a new one
 	var write sync.Mutex
 	send := func(text string) error {
 		write.Lock()
@@ -238,12 +245,14 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 				return
 			case <-l.again: // "Use this computer"
 				l.arrived()
+				anew.Store(true)
 				cancel()
 				return
 			case <-time.After(heartbeat):
 			}
 			if time.Now().Round(0).Sub(before) > 4*heartbeat { // the computer has slept
 				l.arrived()
+				anew.Store(true)
 				cancel()
 				return
 			}
@@ -308,6 +317,8 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 	defer time.AfterFunc(2*heartbeat, cancel).Stop() // the server may close one end and keep the other
 	err = cmd.Wait()
 	switch {
+	case anew.Load():
+		return connected, &sshError{Code: "anew"}
 	case outcome != nil:
 		return connected, outcome
 	case err == nil:

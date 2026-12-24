@@ -1,7 +1,7 @@
 package main
 
 import (
-	_ "embed"
+	"errors"
 	"fmt"
 	"html"
 	"io/fs"
@@ -12,52 +12,37 @@ import (
 	"time"
 )
 
-//go:embed assets/Info.plist
-var infoPlist string
-
 const bundleID = "io.github.seongwoongcho.wirepaste"
 
 func bundle() string       { return filepath.Join(homeDir(), "Applications", "wirepaste.app") }
 func installedExe() string { return filepath.Join(bundle(), "Contents", "MacOS", exeName) }
 
-// place copies the whole .app, because macOS ties permissions to it. A plain binary, as built from source, gets an
-// .app around it.
+// place copies the whole .app, because macOS ties permissions to it.
 func place(self, exe string) error {
+	from, _, ok := strings.Cut(self, ".app/Contents/MacOS/")
+	if !ok {
+		return errors.New("on macOS, start the .app that build.sh puts into dist")
+	}
+	from += ".app"
 	tmp := bundle() + ".new"
 	os.RemoveAll(tmp)
 	defer os.RemoveAll(tmp)
-	if from, _, ok := strings.Cut(self, ".app/Contents/MacOS/"); ok {
-		from += ".app"
-		err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return err
-			}
-			st, err := d.Info()
-			if err != nil {
-				return err
-			}
-			return writeFile(tmp+strings.TrimPrefix(p, from), data, st.Mode().Perm())
-		})
+	err := filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
 		if err != nil {
 			return err
 		}
-	} else {
-		data, err := os.ReadFile(self)
+		st, err := d.Info()
 		if err != nil {
 			return err
 		}
-		if err := writeFile(filepath.Join(tmp, "Contents", "MacOS", exeName), data, 0o755); err != nil {
-			return err
-		}
-		plist := strings.Replace(infoPlist, "{{VERSION}}", version, 1)
-		if err := writeFile(filepath.Join(tmp, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
-			return err
-		}
-		exec.Command("codesign", "--force", "--sign", "-", tmp).Run()
+		return writeFile(tmp+strings.TrimPrefix(p, from), data, st.Mode().Perm())
+	})
+	if err != nil {
+		return err
 	}
 	if err := os.RemoveAll(bundle()); err != nil {
 		return err
@@ -65,14 +50,12 @@ func place(self, exe string) error {
 	return os.Rename(tmp, bundle())
 }
 
-// openURL goes through a private file: other users of this computer can read the arguments of programs, and the
+// openURL hands the address over on stdin: other users of this computer can read the arguments of programs, and the
 // address holds the code that opens the window.
 func openURL(url string) error {
-	file := filepath.Join(appDir(), "open.html")
-	if err := writeFile(file, []byte(`<meta http-equiv="refresh" content="0;url=`+html.EscapeString(url)+`">`), 0o600); err != nil {
-		return err
-	}
-	return exec.Command("open", file).Run()
+	cmd := exec.Command("osascript")
+	cmd.Stdin = strings.NewReader(`open location "` + url + `"`)
+	return cmd.Run()
 }
 
 func sameUser(client, server string) bool { return true }
@@ -97,7 +80,6 @@ func removeAutostart()   { os.Remove(agentFile()) }
 func addShortcut(string) {} // the .app is the shortcut
 
 func removeApp() {
-	os.Remove(filepath.Join(appDir(), "open.html"))
 	os.RemoveAll(bundle())
 	os.Remove(appDir())
 }

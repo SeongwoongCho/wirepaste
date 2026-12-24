@@ -4,7 +4,7 @@
 
 ![An address is typed into a small window, then a screenshot is pasted into a Claude Code session that was already open over SSH](docs/demo.gif)
 
-<sub>One take, not edited, recorded on Linux with the real Claude Code. The "server" is an SSH server on the same machine.</sub>
+<sub>One take, recorded on Linux with the real Claude Code. The "server" is an SSH server on the same machine.</sub>
 
 Over SSH, Claude Code cannot see your clipboard. It answers `no image over SSH · copy the file over, paste its path`.
 wirepaste is a small desktop app that takes this step away. You type the server address once, in a window. After that you just paste.
@@ -62,8 +62,8 @@ To read an image, Claude Code on Linux runs a program called `wl-paste`. wirepas
 `~/.local/bin` on the server. It asks your computer for the image, through an ssh connection that the app keeps open.
 No port is opened on the server.
 
-If several computers are connected to one account, each session gets the clipboard of the computer it came from.
-A test pastes into the latest Claude Code every week, so a change there is noticed early.
+If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
+cannot tell them apart, for example behind one router, it asks the one you came to last.
 
 ## Security
 
@@ -72,9 +72,10 @@ not only when you paste.** Connect only to servers you trust.
 
 - Only images are sent, never text. The window counts them, and the log lists every one.
 - If your ssh logs in without a question, that is all the app needs. Otherwise it makes its own key, kept in its settings folder. You let it in
-  with your password, which is used once and never stored, or by running one line on the server yourself. That key can log in as you.
+  with your password or passphrase, which is used once and never stored, or by running one line on the server yourself. That key can log in as you.
 - Your ssh agent is not forwarded, even if your ssh config says so.
-- **Uninstall** in the window removes everything from your computer and your servers, except an Alt+V line in Claude Code's `keybindings.json`.
+- **Uninstall** in the window removes everything from your computer and your servers, except an Alt+V line in Claude Code's
+  `keybindings.json` and the servers you approved in `known_hosts`.
 
 More in [SECURITY.md](SECURITY.md).
 
@@ -83,13 +84,15 @@ More in [SECURITY.md](SECURITY.md).
 | | |
 |---|---|
 | Linux | Tested end to end with OpenSSH and Claude Code 2.1.358 |
-| Windows | Tested end to end under Wine with Microsoft's OpenSSH, and its clipboard on a real Windows in CI. **Not yet on a desktop PC** |
+| Windows | Tested end to end by hand under Wine with Microsoft's OpenSSH, and its clipboard on a real Windows in CI. **Not yet on a desktop PC** |
 | macOS | Clipboard tested on a real macOS in CI. **Nobody has used it on a desktop yet** |
 
-Reports are very welcome, above all from Windows and macOS.
+Reports are very welcome, above all from Windows and macOS. A test also pastes into the latest Claude Code every week, so that a
+change there is noticed early.
 
 **Limits:** the clipboard has to hold one image or one PNG, JPEG or GIF file. On Windows the app uses the ssh, keys and hosts of Windows
-itself, not those inside WSL. If you use `ssh -X`, Claude Code asks the X clipboard first.
+itself, not those inside WSL. If you use `ssh -X`, Claude Code asks the X clipboard first. sway, i3 and
+similar Linux desktops do not start apps at login by themselves; there, add `wirepaste --login` to your config.
 
 ## Build
 

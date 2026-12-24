@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +55,9 @@ func main() {
 		fmt.Printf(usage, version)
 	}
 	if err != nil {
-		log.Println(err)
+		if logOut != nil {
+			log.Println(err)
+		}
 		alert("wirepaste: " + err.Error())
 		os.Exit(1)
 	}
@@ -62,6 +65,12 @@ func main() {
 
 // open shows the window, and installs and starts the app first where needed.
 func open() error {
+	if _, err := os.UserHomeDir(); err != nil {
+		return err
+	}
+	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+		return errors.New("this is the app for your own computer, and there is no desktop here. Start it there, not on the server")
+	}
 	if err := os.MkdirAll(appDir(), 0o700); err != nil {
 		return err
 	}

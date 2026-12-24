@@ -36,7 +36,7 @@ delete there by hand.
   turns this check off for a host, it is off here too.
 - A password only goes to the server it was typed for. If there is a jump host on the way, the window does not ask for one at all.
 - The hidden connection turns off agent, X11 and port forwarding, and `LocalCommand`, whatever your ssh config says.
-- Refused logins are repeated only after minutes, to keep your address from being banned.
+- Refused logins are repeated only after minutes, so that the app does not hammer the server.
 - There is no telemetry and no update check. The app talks to your ssh servers and to nothing else.
 
 Tests for most of these points are in [`unit_test.go`](unit_test.go) and [`e2e_test.go`](e2e_test.go).

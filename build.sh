@@ -6,12 +6,12 @@ cd "$(dirname "$0")"
 export CGO_ENABLED=0
 version=${1:-dev}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags "-s -w -buildid= -X main.version=$version ${5:-}" -o "$3" "$4"; }
+build() { GOOS=$1 GOARCH=$2 go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -X main.version=$version ${5:-}" -o "$3" "$4"; }
 
 mkdir -p agents
 for arch in amd64 arm64; do
     build linux $arch "$tmp/agent" ./agent
-    gzip -9nc "$tmp/agent" > agents/$arch.gz
+    go run ./tools/pack agent "$tmp/agent" agents/$arch.gz
 done
 [ "$version" != agents ] || exit 0
 
@@ -24,5 +24,5 @@ for arch in amd64 arm64; do
     bg build linux $arch "$tmp/linux-$arch" .
 done
 for p in $pids; do wait "$p"; done
-go run ./tools/pack "$version" dist "$tmp"
+go run ./tools/pack downloads "$version" dist "$tmp"
 ls -l dist

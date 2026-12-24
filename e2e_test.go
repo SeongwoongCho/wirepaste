@@ -352,6 +352,12 @@ func TestE2E(t *testing.T) {
 	l.until("the laptop is back", func() bool { got, _ := l.paste("127.0.0.2"); return bytes.Equal(got, hers) })
 	l.wants("a reconnect does not take over", "10.0.0.9", his)
 	laptop.ok("retry", object{"id": laptop.link()["id"]})
+	for i := 0; i < 20; i++ {
+		if e := laptop.link()["error"]; e != nil {
+			t.Fatal("taking over looks like an error:", e)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	l.until("the laptop is the latest one", func() bool { got, _ := l.paste("10.0.0.9"); return bytes.Equal(got, hers) })
 	if left := desktop.ok("remove", object{"id": desktop.link()["id"]})["left"].([]any); len(left) != 0 {
 		t.Error("left:", left)
