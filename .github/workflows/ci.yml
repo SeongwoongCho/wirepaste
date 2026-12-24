@@ -37,7 +37,8 @@ jobs:
           WIREPASTE_E2E_LOGIN: alice@127.0.0.1
           WIREPASTE_E2E_PASSWORD: correct-horse
       - run: |
-          go test ./agent -run '^$' -fuzz FuzzWithAltV -fuzztime 20s
+          go test ./agent -run '^$' -fuzz FuzzWithAltV -fuzztime 10s
+          go test ./agent -run '^$' -fuzz FuzzCodexConfig -fuzztime 20s
           go test . -run '^$' -fuzz FuzzDecodeDIB -fuzztime 20s
           go test . -run '^$' -fuzz FuzzOrientation -fuzztime 10s
   desktop:
