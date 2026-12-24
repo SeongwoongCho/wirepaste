@@ -70,19 +70,26 @@ func setUpCodex(env environment, container, anyway bool) string {
 		}
 		return nil, w
 	})
-	if w == "" { // first, so that no command ever sees the variable
-		w = edit(filepath.Join(codexDir(env), "config.toml"), 0o600, "codexconfig", withEmpty)
+	if w != "" {
+		return w
 	}
-	if w == "" {
-		w = edit(file, 0o600, failed, addLine)
+	// The exception comes first, so that no command ever sees the variable.
+	config, added := filepath.Join(codexDir(env), "config.toml"), false
+	w = edit(config, 0o600, "codexconfig", func(data []byte) ([]byte, string) {
+		changed, w := withEmpty(data)
+		added = added || changed != nil
+		return changed, w
+	})
+	if w != "" {
+		return w
 	}
-	if w == "" {
-		return news
+	if w = edit(file, 0o600, failed, addLine); w != "" {
+		if added {
+			edit(config, 0o600, "", withoutEmpty)
+		}
+		return w
 	}
-	if news != "" {
-		forgetCodex(env) // all or nothing
-	}
-	return w
+	return news
 }
 
 func forgetCodex(env environment) {

@@ -468,6 +468,19 @@ func TestSetUpCodexIsAllOrNothing(t *testing.T) {
 	if w := setUpCodex(environment{}, false, false); w != "codexenv" || exists(filepath.Join(root, ".codex", "config.toml")) {
 		t.Errorf("got %q", w)
 	}
+	os.Remove(filepath.Join(root, ".codex", ".env"))
+	setUpCodex(environment{}, false, false)
+	works := files(root)
+	other := environment{Codex: filepath.Join(root, "other")} // a second settings folder, which has to be refused
+	os.Mkdir(other.Codex, 0o700)
+	os.WriteFile(filepath.Join(other.Codex, "config.toml"), []byte("[shell_environment_policy]\nset = { A = \"1\" }\n"), 0o600)
+	if w := setUpCodex(other, false, false); w != "codexconfig" {
+		t.Errorf("got %q", w)
+	}
+	os.RemoveAll(other.Codex)
+	if now := files(root); works == "" || now != works {
+		t.Errorf("the first folder was changed:\n%s\n%s", works, now)
+	}
 }
 
 func TestRealDesktopIsLeftAlone(t *testing.T) {
@@ -484,4 +497,15 @@ func TestRealDesktopIsLeftAlone(t *testing.T) {
 			t.Errorf("%v: got %q, want %q", c.anyway, w, c.want)
 		}
 	}
+}
+
+func files(dir string) (all string) {
+	filepath.Walk(dir, func(p string, st os.FileInfo, err error) error {
+		if err == nil && st.Mode().IsRegular() {
+			data, _ := os.ReadFile(p)
+			all += p + ": " + string(data)
+		}
+		return nil
+	})
+	return all
 }
