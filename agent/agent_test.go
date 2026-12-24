@@ -161,13 +161,14 @@ func TestCodexSettings(t *testing.T) {
 		}
 	}
 	for _, unsafe := range []string{"shell_environment_policy.inherit = \"all\"\n", "shell_environment_policy = { inherit = \"all\" }\n",
-		"[shell_environment_policy]\nset = { A = \"1\" }\n", "[shell_environment_policy]\nset = { A = \"WAYLAND_DISPLAY\" }\n", "[shell_environment_policy]\n\"set\".A = \"1\"\n", "[shell_environment_policy]\n\"s\\u0065t\" = {}\n",
+		"[shell_environment_policy]\nset = { A = \"1\" }\n", "[shell_environment_policy]\nset = { A = \"WAYLAND_DISPLAY\" }\n", "[shell_environment_policy]\nset = { A = \", WAYLAND_DISPLAY = \" }\n", "[shell_environment_policy]\n\"set\".A = \"1\"\n", "[shell_environment_policy]\n\"s\\u0065t\" = {}\n",
 		"[\"shell_environment_polic\\u0079\"]\n", "[\"shell_environment_policy\"]\n", "a = \"\"\"\n", "a = 'b\n"} {
 		if got, warning := withEmpty([]byte(unsafe)); got != nil || warning == "" {
 			t.Errorf("%q: got %q %q", unsafe, got, warning)
 		}
 	}
 	for _, done := range []string{"[shell_environment_policy]\nset = { WAYLAND_DISPLAY = \"\" }\n",
+		"[shell_environment_policy]\nset = { LANG = \"C.UTF-8\", \"WAYLAND_DISPLAY\" = \"\" }\n",
 		"[shell_environment_policy.set]\n\"WAYLAND_DISPLAY\" = \"\"\n"} {
 		if got, warning := withEmpty([]byte(done)); got != nil || warning != "" {
 			t.Errorf("%q: the user has done it already: got %q %q", done, got, warning)

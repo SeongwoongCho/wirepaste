@@ -122,7 +122,7 @@ var (
 	escapedKey = regexp.MustCompile(`(?m)^[ \t]*("` + escaped + `"[ \t]*[=.]|\[+[ \t]*"` + escaped + `"[ \t]*[\].])`)
 	ownEmpty   = regexp.MustCompile(`(?m)^WAYLAND_DISPLAY = ""` + ending)
 	ownHeader  = regexp.MustCompile(`(?m)^\[shell_environment_policy\.set\]` + ending + `\z`)
-	byHand     = regexp.MustCompile(`(?m)^[ \t]*set[ \t]*=[ \t]*\{([^}"'\n]*,)?[ \t]*["']?WAYLAND_DISPLAY["']?[ \t]*=`)
+	byHand     = regexp.MustCompile(`(?m)^[ \t]*set[ \t]*=[ \t]*\{(([^}"'\n]|"[^"\n]*"|'[^'\n]*')*,)?[ \t]*["']?WAYLAND_DISPLAY["']?[ \t]*=`)
 )
 
 // code returns config.toml with spaces instead of comments and of strings over several lines, so that what is left
