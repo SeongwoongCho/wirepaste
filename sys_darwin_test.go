@@ -36,8 +36,14 @@ func TestRealClipboard(t *testing.T) {
 	}
 	// What was in the clipboard before must not matter.
 	for _, name := range strings.Fields("file png tiff file tiff png file file png png tiff tiff file") {
-		line := copies[name]
-		script(t, line)
+		for i := 0; ; i++ { // on macOS 26 osascript sometimes leaves the clipboard empty
+			script(t, copies[name])
+			if info, _ := osascript(30*time.Second, "clipboard info"); info != "" {
+				break
+			} else if i == 5 {
+				t.Fatal("cannot fill the clipboard")
+			}
+		}
 		begin := time.Now()
 		mime, err := clipboardType()
 		t.Logf("%s: asked for the types in %v", name, time.Since(begin))
