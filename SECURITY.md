@@ -24,6 +24,7 @@ The key has the `restrict` option but no passphrase, because the app has to conn
 | The server | One file, `wl-paste`, in `~/.local/bin` or next to `claude` in your home folder, and sockets in `~/.cache/wirepaste`. The line with the app's key in `authorized_keys`, if it was needed. Another tool's `wl-paste` is renamed only if you agree |
 | For root, or in a container | `/usr/local/bin/wl-paste` instead, if no folder below the home folder is in `PATH`. Only root can run it |
 | Claude Code | From Windows only: one Alt+V line in `keybindings.json` |
+| Codex, if it is there | One line in `~/.codex/.env`, `WAYLAND_DISPLAY`, and in `config.toml` an entry that hides this variable from the commands Codex runs. Lines of yours stay as they are |
 
 **Uninstall** takes all of it back, except the Alt+V line and `known_hosts`. If a server cannot be reached, the window lists what to
 delete there by hand.
@@ -35,6 +36,8 @@ delete there by hand.
 - Unknown host keys are shown before anything is sent to the server, and exactly the key you approved is saved. If your ssh config
   turns this check off for a host, it is off here too.
 - A password only goes to the server it was typed for. If there is a jump host on the way, the window does not ask for one at all.
+- If Docker on the server refuses your account, the app tries `sudo -n docker` once, which never asks for a password but can show up in
+  the log of the server's administrator.
 - The hidden connection turns off agent, X11 and port forwarding, and `LocalCommand`, whatever your ssh config says.
 - Refused logins are repeated only after minutes, so that the app does not hammer the server.
 - There is no telemetry and no update check. The app talks to your ssh servers and to nothing else.

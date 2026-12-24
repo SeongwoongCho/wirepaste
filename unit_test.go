@@ -448,3 +448,54 @@ func TestWindowLanguages(t *testing.T) {
 		t.Errorf("different texts:\n%s\n%s", en, ko)
 	}
 }
+
+func TestPhotoForCodex(t *testing.T) {
+	photo := image.NewRGBA(image.Rect(0, 0, 32, 16)) // red at the left, blue at the right
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 32; x++ {
+			photo.Set(x, y, color.RGBA{uint8(255 * (1 - x/16)), 0, uint8(255 * (x / 16)), 255})
+		}
+	}
+	var b bytes.Buffer
+	jpeg.Encode(&b, photo, nil)
+	exif := func(order string, orientation byte) []byte {
+		tiff := []byte("II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00" + string(orientation) + "\x00\x00\x00\x00\x00\x00\x00")
+		if order == "MM" {
+			tiff = []byte("MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00" + string(orientation) + "\x00\x00\x00\x00\x00\x00")
+		}
+		part := append([]byte("Exif\x00\x00"), tiff...)
+		return append(append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(part) + 2)}, part...), b.Bytes()[2:]...)
+	}
+	red := func(c color.Color) bool { r, _, b, _ := c.RGBA(); return r > b }
+	for _, c := range []struct {
+		data        []byte
+		w, h        int
+		left, upper bool // where the red half has to be
+	}{
+		{b.Bytes(), 32, 16, true, false}, {exif("II", 1), 32, 16, true, false}, {exif("II", 3), 32, 16, false, false},
+		{exif("MM", 6), 16, 32, false, true}, {exif("II", 8), 16, 32, false, false},
+	} {
+		data, err := asPNG(c.data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, _ := png.Decode(bytes.NewReader(data))
+		if s := img.Bounds().Size(); s != image.Pt(c.w, c.h) {
+			t.Errorf("size %v, want %d x %d", s, c.w, c.h)
+		} else if c.w > c.h && red(img.At(2, 8)) != c.left || c.w < c.h && red(img.At(8, 2)) != c.upper {
+			t.Errorf("%d x %d: the picture is turned the wrong way", c.w, c.h)
+		}
+	}
+	if data, err := asPNG(samplePNG()); err != nil || !bytes.Equal(data, samplePNG()) {
+		t.Error("a PNG has to stay as it is")
+	}
+}
+
+func FuzzOrientation(f *testing.F) {
+	f.Add([]byte("\xff\xd8\xff\xe1\x00\x22Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if o := orientation(data); o < 1 || o > 8 {
+			t.Error(o)
+		}
+	})
+}

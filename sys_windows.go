@@ -131,7 +131,7 @@ func addShortcut(exe string) {
 		return &syscall.GUID{Data1: first, Data4: [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
 	}
 	target, _ := syscall.UTF16PtrFromString(exe)
-	about, _ := syscall.UTF16PtrFromString("Paste images into Claude Code over SSH")
+	about, _ := syscall.UTF16PtrFromString("Paste images into Claude Code and Codex over SSH")
 	file, _ := syscall.UTF16PtrFromString(startMenuLink())
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

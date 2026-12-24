@@ -4,12 +4,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
@@ -17,6 +20,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -116,7 +120,7 @@ func (l *lab) startSSHD() {
 
 func (l *lab) until(what string, ok func() bool) {
 	l.t.Helper()
-	for i := 0; i < 300; i++ {
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); {
 		if ok() {
 			return
 		}
@@ -334,6 +338,20 @@ func TestE2E(t *testing.T) {
 	}
 	l.write(filepath.Join(laptop.home, "clipboard.png"), string(big), 0o600)
 	l.wants("6 MB", "127.0.0.2", big)
+	pids := l.agents()
+	sockets := must(os.Open(filepath.Join(l.server, ".cache", "wirepaste")))
+	for _, name := range must(sockets.Readdirnames(-1)) {
+		if name == "wayland" {
+			continue
+		}
+		c := must(net.Dial("unix", fmt.Sprintf("/proc/self/fd/%d/%s", sockets.Fd(), name))) // asks and dies before the answer
+		c.Write([]byte("GET"))
+		c.Close()
+	}
+	l.wants("after a program died", "127.0.0.2", big)
+	if now := l.agents(); fmt.Sprint(now) != fmt.Sprint(pids) {
+		t.Error("the connection did not survive it:", pids, now)
+	}
 	r := laptop.ok("check", object{"id": laptop.link()["id"]})
 	if r["ours"] != true || r["state"] != "image" || r["size"] != float64(len(big)) {
 		t.Error("check:", r)
@@ -660,49 +678,163 @@ func TestE2EPassword(t *testing.T) {
 
 // TestE2EClaude pastes into the real Claude Code. It needs no account. CI runs it every week with the latest
 // version, because a change there is what can break this app overnight.
-func TestE2EClaude(t *testing.T) {
-	l := newLab(t)
-	claude, err := exec.LookPath("claude")
+// terminal runs a command on the server in a terminal window of the given computer.
+type terminal struct {
+	pc   *computer
+	name string
+}
+
+func (c *computer) terminal(command string) *terminal {
+	w := &terminal{c, "wirepaste-e2e-" + c.t.Name()}
+	c.t.Cleanup(func() {
+		if c.t.Failed() {
+			c.t.Log(w.screen())
+		}
+		w.tmux("kill-server")
+	})
+	w.tmux("new-session", "-d", "-x", "120", "-y", "40", "ssh -t -o StrictHostKeyChecking=accept-new lab '. ~/.profile; "+command+"'")
+	return w
+}
+
+func (w *terminal) tmux(args ...string) string {
+	cmd := exec.Command("tmux", append([]string{"-L", w.name, "-f", "/dev/null"}, args...)...)
+	cmd.Env = append(w.pc.env(), "TERM=xterm-256color", "LANG=C.UTF-8", "TMUX_TMPDIR="+w.pc.dir)
+	out, _ := cmd.CombinedOutput()
+	return string(out)
+}
+
+func (w *terminal) keys(keys ...string)     { w.tmux(append([]string{"send-keys"}, keys...)...) }
+func (w *terminal) screen() string          { return w.tmux("capture-pane", "-p") }
+func (w *terminal) shows(texts string) bool { return strings.Contains(w.screen(), texts) }
+
+// project makes a folder on the server and a link to a program that is installed on this machine.
+func (l *lab) project(program string) string {
+	p, err := exec.LookPath(program)
 	if err != nil {
-		t.Skip("no claude here")
+		l.t.Skip("no " + program + " here")
 	}
 	os.MkdirAll(filepath.Join(l.server, ".local", "bin"), 0o755)
-	os.Symlink(claude, filepath.Join(l.server, ".local", "bin", "claude"))
-	project := filepath.Join(l.server, "project")
-	os.MkdirAll(project, 0o755)
+	os.Symlink(p, filepath.Join(l.server, ".local", "bin", program))
+	os.MkdirAll(filepath.Join(l.server, "project"), 0o755)
+	return filepath.Join(l.server, "project")
+}
+
+func TestE2EClaude(t *testing.T) {
+	l := newLab(t)
+	project := l.project("claude")
 	l.write(filepath.Join(l.server, ".claude.json"), `{"hasCompletedOnboarding":true,"theme":"dark","customApiKeyResponses":{"approved":["not-a-real-key"]},`+
 		`"projects":{"`+project+`":{"hasTrustDialogAccepted":true}}}`, 0o600)
 	pc := l.newComputer("pc", "127.0.0.2", "")
 	pc.start()
-	tmux := func(args ...string) string {
-		cmd := exec.Command("tmux", append([]string{"-L", "wirepaste-e2e", "-f", "/dev/null"}, args...)...)
-		cmd.Env = append(pc.env(), "TERM=xterm-256color", "LANG=C.UTF-8", "TMUX_TMPDIR="+l.dir)
-		out, _ := cmd.CombinedOutput()
-		return string(out)
-	}
-	screen := func() string { return tmux("capture-pane", "-p") }
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Log(screen())
-		}
-		tmux("kill-server")
-	})
-	tmux("new-session", "-d", "-x", "120", "-y", "40", "ssh -t -o StrictHostKeyChecking=accept-new lab '. ~/.profile; cd "+project+
-		"; claude --version; ANTHROPIC_API_KEY=not-a-real-key DISABLE_AUTOUPDATER=1 claude; sleep 60'")
+	w := pc.terminal("cd " + project + "; claude --version; ANTHROPIC_API_KEY=not-a-real-key DISABLE_AUTOUPDATER=1 claude; sleep 60")
 	l.until("Claude Code is ready", func() bool {
-		s := screen()
-		if strings.Contains(s, "Make auto mode") {
-			tmux("send-keys", "Escape")
+		if w.shows("Make auto mode") {
+			w.keys("Escape")
 		}
-		return strings.Contains(s, "shortcuts") || strings.Contains(s, "/effort")
+		return w.shows("shortcuts") || w.shows("/effort")
 	})
-	tmux("send-keys", "C-v")
+	w.keys("C-v")
 	time.Sleep(2 * time.Second)
-	if strings.Contains(screen(), "[Image #1]") {
+	if w.shows("[Image #1]") {
 		t.Fatal("it finds an image without this app; the test proves nothing")
 	}
 	pc.connect()
 	pc.copy(70)
-	tmux("send-keys", "C-v")
-	l.until("the image is attached", func() bool { return strings.Contains(screen(), "[Image #1]") })
+	w.keys("C-v")
+	l.until("the image is attached", func() bool { return w.shows("[Image #1]") })
+}
+
+func TestE2ECodex(t *testing.T) {
+	l := newLab(t)
+	project := l.project("codex")
+	var mu sync.Mutex
+	var asked []string // what the model was sent
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		asked = append(asked, string(body))
+		mu.Unlock()
+		item := `{"type":"message","role":"assistant","id":"m","content":[{"type":"output_text","text":"all done"}]}`
+		if !bytes.Contains(body, []byte("function_call_output")) {
+			item = `{"type":"function_call","call_id":"c","name":"exec_command","arguments":"{\"cmd\":\"echo display=$WAYLAND_DISPLAY.\"}"}`
+			if !bytes.Contains(body, []byte(`"exec_command"`)) {
+				item = `{"type":"function_call","call_id":"c","name":"shell_command","arguments":"{\"command\":\"echo display=$WAYLAND_DISPLAY.\"}"}`
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range []string{`"response.created","response":{"id":"r"}`, `"response.output_item.done","item":` + item,
+			`"response.completed","response":{"id":"r","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`} {
+			kind, _, _ := strings.Cut(e[1:], `"`)
+			fmt.Fprintf(w, "event: %s\ndata: {\"type\":%s}\n\n", kind, e)
+		}
+	}))
+	t.Cleanup(model.Close)
+	settings := filepath.Join(l.server, ".codex", "config.toml")
+	before := `model = "test"
+model_provider = "test"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+
+[model_providers.test]
+name = "test"
+base_url = "` + model.URL + `/v1"
+wire_api = "responses"
+
+[projects."` + project + `"]
+trust_level = "trusted"
+`
+	l.write(settings, before, 0o600)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	pc.start()
+	pc.copy(70)
+	w := pc.terminal("cd " + project + "; codex; sleep 60")
+	press := func(want string) func() bool { // the first keys can come too early
+		return func() bool {
+			w.keys("C-v")
+			time.Sleep(time.Second)
+			return w.shows(want)
+		}
+	}
+	l.until("Codex finds no clipboard without this app", press("Failed to paste image"))
+	pc.connect()
+	if warnings := fmt.Sprint(pc.link()["warnings"]); warnings != "[codexnew]" {
+		t.Error("warnings:", warnings)
+	}
+	w.tmux("kill-server") // Codex reads its settings when it starts
+	w = pc.terminal("cd " + project + "; codex; sleep 60")
+	l.until("the image is attached", press("[Image #1]"))
+	w.keys("what is this")
+	time.Sleep(300 * time.Millisecond)
+	w.keys("Enter")
+	l.until("the model has answered", func() bool { return w.shows("all done") })
+	w.tmux("set", "-s", "set-clipboard", "on") // the terminal takes what Codex copies
+	w.keys("/copy")
+	l.until("copying still works in Codex", func() bool {
+		time.Sleep(300 * time.Millisecond)
+		w.keys("Enter") // the command, then "Copy whole response"
+		return strings.TrimSpace(w.tmux("show-buffer")) == "all done"
+	})
+	mu.Lock()
+	all := strings.Join(asked, "\n")
+	mu.Unlock()
+	_, sent, _ := strings.Cut(all, "data:image/png;base64,")
+	sent, _, _ = strings.Cut(sent, `"`)
+	if size, err := png.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(sent))); err != nil || size.Width != 70 {
+		t.Error("the model got another image:", size.Width, err)
+	}
+	if strings.Contains(all, "display=/") || !strings.Contains(all, "display=.") {
+		t.Error("a command that Codex ran sees a display:", regexp.MustCompile(`display=[^"]*`).FindAllString(all, -1))
+	}
+	pc.ok("remove", object{"id": pc.link()["id"]})
+	if after, _ := os.ReadFile(settings); !strings.HasPrefix(string(after), before) || strings.Contains(string(after), "wirepaste") {
+		t.Errorf("config.toml is not what it was:\n%s", after) // Codex itself may have added something at the end
+	}
+	if _, err := os.Stat(filepath.Join(l.server, ".codex", ".env")); err == nil {
+		t.Error(".env was left behind")
+	}
 }

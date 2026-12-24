@@ -23,7 +23,7 @@ import (
 //go:embed agents/*.gz
 var agents embed.FS
 
-// Target is one place where Claude Code runs: a server, or a container on it.
+// Target is one place where the user works: a server, or a container on it.
 type Target struct {
 	ID        string `json:"id"`
 	Host      string `json:"host"` // user@host or a name from the ssh config
@@ -107,8 +107,8 @@ func classify(exit int, stderr string) *sshError {
 			e.Password = has("password") || has("keyboard-interactive") || has("Too many authentication failures")
 		default:
 			e.Code = "network"
-			if stderr == "" {
-				e.Detail = "The server closed the connection without a word. Some do that for a minute after failed logins."
+			if stderr == "" || has("kex_exchange_identification") { // what OpenSSH 9.8 and newer do to an address they shut out
+				e.Detail = strings.TrimSpace(stderr + "\nThe server closed the connection at once. Some do that for a minute after failed logins.")
 			}
 		}
 	}
@@ -123,7 +123,7 @@ func sh(script string) string { return "sh -c " + quote(script) }
 
 const morePath = `PATH="$PATH:/usr/local/bin:/snap/bin"; `
 
-// remote builds the command line that runs args where Claude Code runs.
+// remote builds the command line that runs args there.
 func (t Target) remote(args ...string) string {
 	cmd := ""
 	if t.Container != "" {

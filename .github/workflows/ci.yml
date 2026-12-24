@@ -4,7 +4,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 5 * * 1" # does the latest Claude Code still paste?
+    - cron: "17 5 * * 1" # do the latest Claude Code and Codex still paste?
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version-file: .go-version, cache: false }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish tcsh ksh busybox openssh-server tmux
-      - run: npm install -g @anthropic-ai/claude-code
+      - run: npm install -g @anthropic-ai/claude-code @openai/codex
       - name: Build everything twice and compare
         run: |
           ./build.sh v0.0.0 && sha256sum dist/* > /tmp/sums
@@ -39,6 +39,7 @@ jobs:
       - run: |
           go test ./agent -run '^$' -fuzz FuzzWithAltV -fuzztime 20s
           go test . -run '^$' -fuzz FuzzDecodeDIB -fuzztime 20s
+          go test . -run '^$' -fuzz FuzzOrientation -fuzztime 10s
   desktop:
     strategy:
       fail-fast: false

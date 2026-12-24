@@ -62,7 +62,7 @@ func menuFile() string {
 }
 
 func desktopEntry(exe, option string) []byte {
-	return []byte("[Desktop Entry]\nType=Application\nName=wirepaste\nComment=Paste images into Claude Code over SSH\nIcon=edit-paste\nExec=\"" + exe + "\"" + option + "\n")
+	return []byte("[Desktop Entry]\nType=Application\nName=wirepaste\nComment=Paste images into Claude Code and Codex over SSH\nIcon=edit-paste\nExec=\"" + exe + "\"" + option + "\n")
 }
 
 func setAutostart(exe string) error {

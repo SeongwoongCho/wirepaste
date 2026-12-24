@@ -29,7 +29,7 @@ code, .mono { font-family: "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu 
 section { margin-top: 28px; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 22px; }
 
-/* one cable per connection: this PC on the left, Claude Code on the right */
+/* one cable per connection: this PC on the left, the server on the right */
 .link + .link { margin-top: 14px; }
 .run { display: grid; grid-template-columns: auto minmax(70px, 1fr) auto; align-items: start; }
 .jack { border: 2px solid var(--ink); border-radius: 5px; padding: 7px 13px; font-weight: 700; background: var(--field); max-width: 270px; }
@@ -97,15 +97,15 @@ footer { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 30px; }
 <script>
 "use strict";
 const en = {
-  empty: "Paste images into Claude Code on your server",
+  empty: "Paste images into Claude Code and Codex on your server",
   emptyLead: "Type the address you use with ssh. After that, an image you copy here can be pasted there.",
-  live: key => `Copy an image, then press ${key} in Claude Code`,
+  live: key => `Copy an image, then press ${key} in Claude Code or Codex`,
   waiting: "Not connected",
   lead: "You can close this window. wirepaste keeps running and starts again when you log in.",
   missing: p => `wirepaste needs the ${p} package to read your clipboard. Install it; no restart needed.`,
   problem: "The settings could not be saved:",
   server: "Server", connect: "Connect", hint: "Whatever you type after ssh, including options such as -p, -i and -J.",
-  here: "This computer", onServer: "Claude Code",
+  here: "This computer", onServer: "Claude Code, Codex",
   states: { connected: "Connected", connecting: "Connecting…", error: "Not connected" },
   sent: (n, at) => `${n} image${n === 1 ? "" : "s"} sent, the last at ${at}`,
   test: "Test", disconnect: "Disconnect", tryNow: "Try now", retrying: "wirepaste keeps trying.",
@@ -113,7 +113,7 @@ const en = {
   prefer: "Use this computer",
   add: "Add another server", cancel: "Cancel", quit: "Quit", uninstall: "Uninstall",
   loggingIn: "Logging in…", installing: "Setting up the server…", registering: "Logging in once…", testing: "Testing…",
-  where: "Where does Claude Code run?", direct: "On the server itself", directNote: "not in a container",
+  where: "Where does Claude Code or Codex run?", direct: "On the server itself", directNote: "not in a container",
   user: "User inside the container (only if it is not the default one)",
   fingerprint: "Its key:", trustHint: "Continue if this is your server. ssh remembers it, so you are asked only once.", trust: "Trust this server",
   jumpKey: "ssh does not know this server yet, or one on the way to it. Connect once in a terminal, then try again here.",
@@ -150,24 +150,27 @@ const en = {
   },
   warnings: {
     relogin: "One last step: start Claude Code again in a new SSH session or a new tmux window. Shells that are already open do not know ~/.local/bin yet, because it did not exist before.",
-    docker: "Docker on this server does not let your account list containers. If Claude Code runs in one, ask for access to Docker and connect again.",
+    docker: "Docker on this server does not let your account list containers. If you work in one, ask for access to Docker and connect again.",
     path: d => `${d} is not in your PATH on the server. Add export PATH="${d}:$PATH" to your shell's startup file, then start Claude Code again.`,
     shadowed: p => `Another wl-paste is found first: ${p}. Put ~/.local/bin at the start of your PATH on the server.`,
-    noclaude: "Claude Code was not found for this user. If you run it as another user or in a container, connect to that one instead.",
+    noclaude: "Neither Claude Code nor Codex was found for this user. If you run them as another user or in a container, connect to that one instead.",
+    codexnew: "If Codex is open on the server, start it once more. It learns about the clipboard only when it starts.",
+    codexenv: "Codex was not set up, because the .env file in ~/.codex could not be changed or already names a WAYLAND_DISPLAY.",
+    codexconfig: "Codex was not set up, because its config.toml has a shell_environment_policy that is not safe to change automatically. Exclude WAYLAND_DISPLAY there, then connect again.",
     altv: "Claude Code already uses Alt+V for something else, so that was left alone. Paste with Ctrl+V if your terminal passes it on.",
     keybindings: "Claude Code's keybindings.json could not be read, so Alt+V was not added.",
   },
 };
 const ko = {
-  empty: "서버의 Claude\u00a0Code에 이미지를 붙여넣으세요",
+  empty: "서버의 Claude\u00a0Code와 Codex에 이미지를 붙여넣으세요",
   emptyLead: "ssh로 접속할 때 쓰는 주소를 입력하세요. 그다음부터 이 컴퓨터에서 복사한 이미지를 서버에서 붙여넣을 수 있습니다.",
-  live: key => `이미지를 복사하고 Claude\u00a0Code에서 ${key}를 누르세요`,
+  live: key => `이미지를 복사하고 Claude\u00a0Code나 Codex에서 ${key}를 누르세요`,
   waiting: "연결되어 있지 않습니다",
   lead: "이 창은 닫아도 됩니다. wirepaste는 계속 실행되고, 로그인할 때 자동으로 시작합니다.",
   missing: p => `클립보드를 읽으려면 ${p} 패키지가 필요합니다. 설치하면 바로 적용됩니다.`,
   problem: "설정을 저장하지 못했습니다:",
   server: "서버", connect: "연결", hint: "ssh 뒤에 입력하는 내용을 그대로 쓰세요. -p, -i, -J 같은 옵션도 됩니다.",
-  here: "이 컴퓨터", onServer: "Claude Code",
+  here: "이 컴퓨터", onServer: "Claude Code, Codex",
   states: { connected: "연결됨", connecting: "연결 중…", error: "연결 안 됨" },
   sent: (n, at) => `이미지 ${n}장 보냄, 마지막 ${at}`,
   test: "테스트", disconnect: "연결 해제", tryNow: "지금 다시 시도", retrying: "자동으로 계속 시도합니다.",
@@ -175,7 +178,7 @@ const ko = {
   prefer: "이 컴퓨터 사용",
   add: "서버 추가", cancel: "취소", quit: "종료", uninstall: "제거",
   loggingIn: "로그인하는 중…", installing: "서버를 준비하는 중…", registering: "한 번 로그인하는 중…", testing: "테스트하는 중…",
-  where: "Claude Code를 어디에서 쓰나요?", direct: "서버에서 바로", directNote: "컨테이너 아님",
+  where: "Claude Code나 Codex를 어디에서 쓰나요?", direct: "서버에서 바로", directNote: "컨테이너 아님",
   user: "컨테이너 안의 사용자 (기본 사용자가 아닐 때만)",
   fingerprint: "서버의 키:", trustHint: "내 서버가 맞으면 계속하세요. ssh가 기억하므로 다시 묻지 않습니다.", trust: "이 서버를 신뢰",
   jumpKey: "ssh가 이 서버나 중간에 거치는 서버를 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
@@ -212,10 +215,13 @@ const ko = {
   },
   warnings: {
     relogin: "마지막으로 새 SSH 접속이나 새 tmux 창에서 Claude Code를 다시 시작하세요. ~/.local/bin이 방금 만들어져서, 이미 열려 있는 셸은 아직 모릅니다.",
-    docker: "이 서버의 Docker가 컨테이너 목록을 보여 주지 않습니다. Claude Code를 컨테이너에서 쓴다면 Docker 권한을 받은 뒤 다시 연결하세요.",
+    docker: "이 서버의 Docker가 컨테이너 목록을 보여 주지 않습니다. 컨테이너에서 작업한다면 Docker 권한을 받은 뒤 다시 연결하세요.",
     path: d => `서버의 PATH에 ${d}가 없습니다. 셸 시작 파일에 export PATH="${d}:$PATH"를 추가하고 Claude Code를 다시 시작하세요.`,
     shadowed: p => `다른 wl-paste가 먼저 실행됩니다: ${p}. 서버의 PATH 맨 앞에 ~/.local/bin을 두세요.`,
-    noclaude: "이 사용자에게서 Claude Code를 찾지 못했습니다. 다른 사용자나 컨테이너에서 쓴다면 그쪽으로 연결하세요.",
+    noclaude: "이 사용자에게서 Claude Code도 Codex도 찾지 못했습니다. 다른 사용자나 컨테이너에서 쓴다면 그쪽으로 연결하세요.",
+    codexnew: "서버에 Codex가 열려 있다면 한 번 다시 시작하세요. Codex는 시작할 때만 클립보드 위치를 읽습니다.",
+    codexenv: "Codex는 설정하지 못했습니다. ~/.codex의 .env를 고칠 수 없거나, 이미 다른 WAYLAND_DISPLAY가 들어 있습니다.",
+    codexconfig: "Codex는 설정하지 못했습니다. config.toml의 shell_environment_policy를 자동으로 고치면 안전하지 않습니다. 거기서 WAYLAND_DISPLAY를 제외한 뒤 다시 연결하세요.",
     altv: "Claude Code가 이미 Alt+V를 다른 기능에 쓰고 있어 그대로 두었습니다. 터미널이 넘겨준다면 Ctrl+V로 붙여넣으세요.",
     keybindings: "Claude Code의 keybindings.json을 읽지 못해 Alt+V를 추가하지 않았습니다.",
   },

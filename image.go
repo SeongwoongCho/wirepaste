@@ -72,6 +72,14 @@ func readable(data []byte) ([]byte, error) {
 	if imageType(data) != "" {
 		return data, nil
 	}
+	return asPNG(data)
+}
+
+// asPNG is for Codex, which takes nothing else from the clipboard.
+func asPNG(data []byte) ([]byte, error) {
+	if imageType(data) == "image/png" {
+		return data, nil
+	}
 	size, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
@@ -83,7 +91,57 @@ func readable(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encodePNG(img)
+	return encodePNG(upright(shrink(img), orientation(data)))
+}
+
+// orientation reads which way up a phone or camera held a JPEG: 1 to 8, as in the Exif standard.
+func orientation(jpeg []byte) int {
+	for at := 2; at+4 <= len(jpeg) && jpeg[at] == 0xff && jpeg[at+1] != 0xda; { // up to the picture itself
+		size := int(binary.BigEndian.Uint16(jpeg[at+2:]))
+		part := jpeg[at+4 : max(at+4, min(at+2+size, len(jpeg)))]
+		at += 2 + size
+		tiff, ok := bytes.CutPrefix(part, []byte("Exif\x00\x00"))
+		if !ok || len(tiff) < 10 {
+			continue
+		}
+		var order binary.ByteOrder = binary.BigEndian
+		if tiff[0] == 'I' {
+			order = binary.LittleEndian
+		}
+		first := int(order.Uint32(tiff[4:]))
+		if first < 8 || first+2 > len(tiff) {
+			return 1
+		}
+		entries := tiff[first+2:]
+		for n := int(order.Uint16(tiff[first:])); n > 0 && len(entries) >= 12; n-- {
+			if v := int(order.Uint16(entries[8:])); order.Uint16(entries) == 0x112 && v >= 1 && v <= 8 {
+				return v
+			}
+			entries = entries[12:]
+		}
+		return 1
+	}
+	return 1
+}
+
+func upright(img image.Image, orientation int) image.Image {
+	if orientation == 1 {
+		return img
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	turned := image.NewRGBA(image.Rect(0, 0, w, h))
+	if orientation >= 5 {
+		turned = image.NewRGBA(image.Rect(0, 0, h, w))
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			to := [...]image.Point{2: {w - 1 - x, y}, 3: {w - 1 - x, h - 1 - y}, 4: {x, h - 1 - y},
+				5: {y, x}, 6: {h - 1 - y, x}, 7: {h - 1 - y, w - 1 - x}, 8: {y, w - 1 - x}}[orientation]
+			turned.Set(to.X, to.Y, img.At(b.Min.X+x, b.Min.Y+y))
+		}
+	}
+	return turned
 }
 
 func halve(img image.Image) image.Image {
@@ -102,10 +160,15 @@ func halve(img image.Image) image.Image {
 	return small
 }
 
-func encodePNG(img image.Image) ([]byte, error) {
+func shrink(img image.Image) image.Image {
 	for b := img.Bounds(); max(b.Dx(), b.Dy()) > maxSide && min(b.Dx(), b.Dy()) > 1; b = img.Bounds() {
 		img = halve(img)
 	}
+	return img
+}
+
+func encodePNG(img image.Image) ([]byte, error) {
+	img = shrink(img)
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
 	err := enc.Encode(&buf, img)

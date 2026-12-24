@@ -41,6 +41,7 @@ func install(altV, replace, container bool) error {
 	if container || os.Getuid() == 0 { // root rarely has ~/.local/bin in PATH
 		candidates = append(candidates, "/usr/local/bin")
 	}
+	claude, codex := claudeDir(env.Path) != "", hasCodex(env)
 	dir, foreign := place(env.Path, shellEnv(false).Path, candidates)
 	if p := filepath.Join(candidates[0], "wl-paste"); dir == "" && foreign == "" && exists(p) && !ours(p) {
 		foreign = p // not in PATH, but still somebody's
@@ -65,7 +66,9 @@ func install(altV, replace, container bool) error {
 			return err
 		}
 		// Many shells add ~/.local/bin to PATH only when it exists at login.
-		if has(shellEnv(true).Path, dir) {
+		if codex && !claude {
+			// Codex does not look there.
+		} else if has(shellEnv(true).Path, dir) {
 			res.Warnings = append(res.Warnings, "relogin")
 		} else {
 			res.Warnings = append(res.Warnings, "path "+dir)
@@ -90,14 +93,19 @@ func install(altV, replace, container bool) error {
 			break
 		}
 	}
-	if claudeDir(env.Path) == "" {
+	if !claude && !codex {
 		res.Warnings = append(res.Warnings, "noclaude")
 	}
-	if altV {
-		config := env.Config
-		if !filepath.IsAbs(config) {
-			config = filepath.Join(home(), ".claude")
+	if codex {
+		if w := setUpCodex(env); w != "" {
+			res.Warnings = append(res.Warnings, w)
 		}
+	}
+	config := env.Config
+	if !filepath.IsAbs(config) {
+		config = filepath.Join(home(), ".claude")
+	}
+	if altV && (claude || exists(config) || !codex) { // nothing for those who only have Codex
 		if w := bindAltV(filepath.Join(config, "keybindings.json")); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
@@ -187,8 +195,13 @@ func replaceFile(p string, data []byte, mode os.FileMode) error {
 }
 
 func claudeDir(path []string) string {
-	for _, dir := range append(append([]string{}, path...), filepath.Join(home(), ".local", "bin"), filepath.Join(home(), ".claude", "local")) {
-		if st, err := os.Stat(filepath.Join(dir, "claude")); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+	return find("claude", append(append([]string{}, path...), filepath.Join(home(), ".local", "bin"), filepath.Join(home(), ".claude", "local")))
+}
+
+// find returns the folder of a program, or "".
+func find(program string, path []string) string {
+	for _, dir := range path {
+		if st, err := os.Stat(filepath.Join(dir, program)); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
 			return dir
 		}
 	}
@@ -198,6 +211,7 @@ func claudeDir(path []string) string {
 type environment struct {
 	Path   []string
 	Config string // CLAUDE_CONFIG_DIR
+	Codex  string // CODEX_HOME
 }
 
 // shellEnv asks the user's own shell what a terminal gets. It starts this program again inside that shell,
@@ -214,18 +228,20 @@ func shellEnv(login bool) environment {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-ic", "'"+self+"' "+flag+" env")
-	if login {
-		cmd.Args[0] = "-" + filepath.Base(shell) // how sshd asks for a login shell
-	}
-	cmd.Env = append(os.Environ(), "TERM=dumb")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.WaitDelay = time.Second
-	out, _ := cmd.Output()
-	for _, line := range strings.Split(string(out), "\n") {
-		var env environment
-		if text, ok := strings.CutPrefix(line, mark); ok && json.Unmarshal([]byte(text), &env) == nil {
-			return env
+	for _, how := range []string{"-ic", "-c"} { // startup files that go on to zsh or tmux only answer the second one
+		cmd := exec.CommandContext(ctx, shell, how, "'"+self+"' "+flag+" env")
+		if login {
+			cmd.Args[0] = "-" + filepath.Base(shell) // how sshd asks for a login shell
+		}
+		cmd.Env = append(os.Environ(), "TERM=dumb")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.WaitDelay = time.Second
+		out, _ := cmd.Output()
+		for _, line := range strings.Split(string(out), "\n") {
+			var env environment
+			if text, ok := strings.CutPrefix(line, mark); ok && json.Unmarshal([]byte(text), &env) == nil {
+				return env
+			}
 		}
 	}
 	return fallback
@@ -242,35 +258,45 @@ func passwdShell() string {
 	return "/bin/sh"
 }
 
-// bindAltV adds alt+v to Claude Code's key bindings, because Windows Terminal keeps Ctrl+V for itself.
-// It returns a warning, or "".
-func bindAltV(file string) string {
-	const unreadable = "keybindings"
+// edit changes a settings file through links, and with the rights it had before. change returns nil to leave it as it
+// is. The result is a warning, or "".
+func edit(file string, mode os.FileMode, failed string, change func([]byte) ([]byte, string)) string {
 	if real, err := filepath.EvalSymlinks(file); err == nil {
 		file = real
 	}
 	data, err := os.ReadFile(file)
 	if err != nil && !os.IsNotExist(err) {
-		return unreadable
+		return failed
 	}
-	mode := os.FileMode(0o644)
 	if st, err := os.Stat(file); err == nil {
 		mode = st.Mode().Perm()
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		data = []byte("{}\n")
-	}
-	changed, warning := withAltV(data)
+	changed, warning := change(data)
 	if changed == nil {
 		return warning
 	}
-	if again, w := withAltV(changed); again != nil || w != "" { // did it end up in the right place?
-		return unreadable
+	if len(changed) == 0 {
+		os.Remove(file) // there was nothing before
+		return ""
+	}
+	if again, w := change(changed); again != nil || w != "" { // did it end up in the right place?
+		return failed
 	}
 	if os.MkdirAll(filepath.Dir(file), 0o755) != nil || replaceFile(file, changed, mode) != nil {
-		return unreadable
+		return failed
 	}
 	return ""
+}
+
+// bindAltV adds alt+v to Claude Code's key bindings, because Windows Terminal keeps Ctrl+V for itself. Codex takes
+// both keys as it is.
+func bindAltV(file string) string {
+	return edit(file, 0o644, "keybindings", func(data []byte) ([]byte, string) {
+		if len(bytes.TrimSpace(data)) == 0 {
+			data = []byte("{}\n")
+		}
+		return withAltV(data)
+	})
 }
 
 // withAltV returns keybindings.json with the binding added and every other byte as it was, or nil if there is

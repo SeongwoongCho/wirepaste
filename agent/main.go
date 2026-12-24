@@ -7,6 +7,8 @@
 //
 //	Claude Code -> wl-paste -> unix socket -> "wl-paste --wirepaste run" -> ssh -> desktop app
 //
+// Codex talks to a Wayland desktop instead, and "run" plays that part too. See wayland.go.
+//
 // The app itself runs it as "wl-paste --wirepaste <command>":
 //
 //	run        holds one connection; stdin and stdout are the ssh link
@@ -14,9 +16,9 @@
 //	check      looks for wl-paste the way a terminal does and fetches the clipboard once
 //	uninstall  removes what install created
 //
-// Lines on the link, agent to app: "READY <version>", "PEERS <n>", "TYPES <id>", "GET <id>".
-// App to agent: "<id> <MIME type>|none" for TYPES, "<id> <base64>|none" for GET, and an empty line every
-// few seconds to show that it is still there.
+// Lines on the link, agent to app: "READY <version>", "PEERS <n>", "TYPES <id>", "GET <id>",
+// "PNG <id>". App to agent: "<id> <MIME type>|none" for TYPES, "<id> <base64>|none" for the image as it is
+// (GET) or as a PNG, and an empty line every few seconds to show that it is still there.
 package main
 
 import (
@@ -71,7 +73,11 @@ func main() {
 	case "check":
 		err = check(connection(args))
 	case "env": // started by shellEnv through the user's shell
-		report(environment{filepath.SplitList(os.Getenv("PATH")), os.Getenv("CLAUDE_CONFIG_DIR")})
+		path := filepath.SplitList(os.Getenv("PATH"))
+		for i, dir := range path {
+			path[i] = filepath.Clean(dir) // people write ~/.local/bin/ too
+		}
+		report(environment{path, os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CODEX_HOME")})
 	case "version":
 		report(wire.AgentVersion)
 	case "uninstall":
@@ -150,18 +156,43 @@ func hostTag() string {
 	return short(h) + "-"
 }
 
-// clientTag stands for the computer this ssh session came from.
-func clientTag() string {
-	from := os.Getenv("SSH_CONNECTION")
-	if os.Getenv("TMUX") != "" { // tmux keeps the environment of its first login, but knows who attached last
-		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		out, _ := exec.CommandContext(ctx, "tmux", "show-environment", "SSH_CONNECTION").Output()
-		if v, ok := strings.CutPrefix(string(out), "SSH_CONNECTION="); ok {
-			from = v
+// session is the environment of the program that wants to paste.
+type session []string
+
+func (s session) get(key string) string {
+	for _, v := range s {
+		if v, ok := strings.CutPrefix(v, key+"="); ok {
+			return v
 		}
 	}
-	ip, _, _ := strings.Cut(from, " ")
+	return ""
+}
+
+// from is SSH_CONNECTION, or "" if this session did not come over ssh.
+func (s session) from() string {
+	tmux := find("tmux", filepath.SplitList(s.get("PATH")))
+	if s.get("TMUX") != "" && tmux != "" { // it keeps the environment of its first login, but knows who attached last
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, filepath.Join(tmux, "tmux"), "show-environment", "SSH_CONNECTION")
+		cmd.Env = s
+		out, _ := cmd.Output()
+		if v, ok := strings.CutPrefix(string(out), "SSH_CONNECTION="); ok {
+			return v
+		}
+	}
+	return s.get("SSH_CONNECTION")
+}
+
+// wayland tells whether there is a real desktop.
+func (s session) wayland() bool {
+	name := s.get("WAYLAND_DISPLAY")
+	return name != "" && name != waylandPath()
+}
+
+// clientTag stands for the computer that a session came from.
+func (s session) clientTag() string {
+	ip, _, _ := strings.Cut(s.from(), " ")
 	return short(ip) + "-"
 }
 
@@ -186,8 +217,8 @@ func dial(name string) (net.Conn, error) {
 
 // links names the sockets of this host, the best one first: the computer this session came from, then the
 // one that the user came to last.
-func links() []string {
-	host, client := hostTag(), clientTag()
+func links(s session) []string {
+	host, client := hostTag(), s.clientTag()
 	entries, _ := os.ReadDir(cacheDir())
 	type link struct {
 		name string
@@ -216,7 +247,7 @@ func links() []string {
 
 // others counts the live connections whose id does not start with mine.
 func others(mine string) (n int) {
-	for _, name := range links() {
+	for _, name := range links(nil) {
 		if strings.HasPrefix(name[2*len(hostTag()):], mine) {
 			continue
 		}
@@ -258,7 +289,7 @@ func run(id string, age time.Duration) error {
 	}
 	os.Chmod(cacheDir(), 0o700)
 	removeDead()
-	name := hostTag() + clientTag() + id
+	name := hostTag() + session(os.Environ()).clientTag() + id
 	since := time.Now().Add(-age)
 	l, err := listen(name, since)
 	if err != nil {
@@ -282,7 +313,8 @@ func run(id string, age time.Duration) error {
 	app := &heard{Reader: os.Stdin}
 	app.at.Store(time.Now().Unix())
 	d := &desktop{lines: make(chan []byte), stop: make(chan os.Signal, 1)}
-	signal.Notify(d.stop, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGPIPE)
+	signal.Notify(d.stop, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
+	signal.Ignore(syscall.SIGPIPE) // a program that stops reading in the middle of an image
 	go func() {
 		defer close(d.lines)
 		r := bufio.NewReaderSize(app, 1<<16)
@@ -307,6 +339,10 @@ func run(id string, age time.Duration) error {
 		}
 	}()
 
+	var codex wayland
+	codex.keep(true)
+	defer codex.stop()
+
 	fmt.Printf("\nREADY %d\n", wire.AgentVersion) // the line break ends an unfinished greeting of the shell
 	peers := 0
 	tick := time.NewTicker(3 * time.Second)
@@ -326,6 +362,7 @@ func run(id string, age time.Duration) error {
 				return errors.New("this connection was replaced or its files were removed")
 			}
 			os.Chtimes(sock, time.Now(), since) // the first time says "alive" to servers that share this home folder
+			codex.keep(false)
 			if n := others(id[:8]); n != peers {
 				peers = n
 				fmt.Printf("PEERS %d\n", n)
@@ -363,7 +400,7 @@ func listen(name string, since time.Time) (net.Listener, error) {
 
 // removeDead deletes the sockets that a crash or a power cut left behind.
 func removeDead() {
-	for _, name := range links() {
+	for _, name := range links(nil) {
 		if c, err := dial(name); err == nil {
 			c.Close()
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
@@ -380,7 +417,7 @@ func (d *desktop) serve(c net.Conn) (alive bool) {
 	switch verb {
 	case "TYPES":
 		limit = typesTimeout
-	case "GET":
+	case "GET", "PNG":
 	default:
 		return true
 	}
@@ -422,13 +459,14 @@ func wlPaste(args []string) {
 		}
 	}
 	// This server may be a desktop itself. Whoever sits in front of it wants its own clipboard.
-	if os.Getenv("WAYLAND_DISPLAY") != "" && (verb == "" || os.Getenv("SSH_CONNECTION") == "") {
+	s := session(os.Environ())
+	if s.wayland() && (verb == "" || s.from() == "") {
 		execRealWlPaste(args)
 	}
 	if verb == "" {
 		fatal("only --list-types and --type image/... are supported")
 	}
-	payload, err := query(verb, "")
+	payload, err := query(verb, "", s)
 	switch {
 	case err != nil:
 		fatal(err)
@@ -450,8 +488,8 @@ func wlPaste(args []string) {
 
 // query asks the first computer that is there, or the connection with the given id. It never moves on to another one after that: a paste must not
 // return a picture from somewhere else because the right computer was slow.
-func query(verb, id string) (string, error) {
-	for _, name := range links() {
+func query(verb, id string, s session) (string, error) {
+	for _, name := range links(s) {
 		if !strings.HasSuffix(name, id) {
 			continue
 		}
@@ -494,13 +532,14 @@ func check(id string) error {
 		State string `json:"state"` // image, none or an error
 		Size  int    `json:"size,omitempty"`
 	}
-	for _, dir := range shellEnv(true).Path {
-		if p := filepath.Join(dir, "wl-paste"); exists(p) {
-			res.Path, res.Ours = p, ours(p)
-			break
-		}
+	env := shellEnv(true)
+	if dir := find("wl-paste", env.Path); dir != "" {
+		res.Path = filepath.Join(dir, "wl-paste")
+		res.Ours = ours(res.Path)
+	} else if claudeDir(env.Path) == "" && hasCodex(env) {
+		res.Ours = true // Codex does not need it
 	}
-	payload, err := query("GET", id)
+	payload, err := query("GET", id, nil)
 	data, _ := base64.StdEncoding.DecodeString(payload)
 	switch {
 	case err != nil:
@@ -545,6 +584,7 @@ func uninstall(id string) error {
 	all := others(id) + elsewhere("")
 	res.Kept, res.Mine = all > 0, all > others(id[:8])+elsewhere(id[:8])
 	if !res.Kept {
+		forgetCodex(shellEnv(true)) // needs self
 		if err := os.Remove(self); err != nil {
 			return err
 		}

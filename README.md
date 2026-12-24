@@ -1,16 +1,17 @@
 # wirepaste
 
-**Paste images into Claude Code over SSH.** Copy on your computer, press the paste key on the server.
+**Paste images into Claude Code and Codex over SSH.** Copy on your computer, press the paste key on the server.
 
 ![An address is typed into a small window, then a screenshot is pasted into a Claude Code session that was already open over SSH](docs/demo.gif)
 
 <sub>One take, recorded on Linux with the real Claude Code. The "server" is an SSH server on the same machine.</sub>
 
-Over SSH, Claude Code cannot see your clipboard. It answers `no image over SSH · copy the file over, paste its path`.
-wirepaste is a small desktop app that takes this step away. You type the server address once, in a window. After that you just paste.
+Over SSH, neither of them can see your clipboard. Claude Code answers `no image over SSH · copy the file over, paste its path`,
+Codex `Failed to paste image`. wirepaste is a small desktop app that takes this step away. You type the server address once, in a
+window. After that you just paste.
 
-- **From Windows, macOS and Linux.** Claude Code gets the image itself, not a file path.
-- **In the session you already have open**, tmux included. If yours has to log in again once, the window says so.
+- **From Windows, macOS and Linux.** Claude Code and Codex get the image itself, not a file path.
+- **In the Claude Code session you already have open**, tmux included. Codex has to be started again once.
 - **Nothing to configure.** No port forwarding, no edits to your ssh config, nothing to install on the server by hand.
 
 ## Install
@@ -24,7 +25,7 @@ Get the file for your computer from the [latest release](https://github.com/Seon
 | macOS 13+ | `wirepaste-mac.zip` | **Preview.** Not signed yet: **System Settings → Privacy & Security → Open Anyway** |
 
 Type what you type after `ssh`, for example `me@gpu-box` or `-p 2222 -i key.pem ubuntu@10.0.0.5`, and press **Connect**.
-Then copy a screenshot or an image file, and in Claude Code press **Alt+V** (Windows) or **Ctrl+V** (macOS, Linux).
+Then copy a screenshot or an image file, and in Claude Code or Codex press **Alt+V** (Windows) or **Ctrl+V** (macOS, Linux).
 
 You can close the window. wirepaste starts when you log in and reconnects by itself. Open it again to add a server, test a
 connection or uninstall. The server has to run Linux on x86-64 or ARM64. Containers on it can be picked in the window.
@@ -39,28 +40,32 @@ Checked against each project's own documentation on 2026-12-24. Something wrong 
 | **Setup** | type the address in a window | a command per host, which needs a `Host` entry in `~/.ssh/config` | a command per host |
 | **Your ssh config** | stays as it is | gets a `RemoteForward` ² | gets a `RemoteForward` |
 | **SSH session that is already open** | keeps working ¹ | open a new one ² | open a new one |
+| **Codex** | pastes the same way | pastes the same way, through an X server (Xvfb) on the server, which can need `sudo` | run a command on the server, paste the path it prints |
 | **Extra packages on the server** | nothing | `curl`, `bash`, `xclip` or `wl-paste` ² | `curl` |
-| **Codex** | no | **yes** | with a helper command |
 | **Also** | | **text back to your computer, notifications**, opencode, Cursor | **local paste fixes, WSL2** |
 | **Repository since** | new | **March 2026** | **April 2026** |
 
-¹ If the server has no suitable folder in your `PATH` yet, start Claude Code again in a new session once. The window tells you.<br>
+¹ Start Codex again once. If the server has no suitable folder in your `PATH` yet, the same goes for Claude Code, in a new session. The window tells you.<br>
 ² In the macOS and Linux setup. The Windows default uploads the image over a separate connection and needs none of this.
 
-Use one of them if you work with Codex, or if you want what is in their "Also" row. The Claude desktop app can also
+Use one of them if you want what is in their "Also" row. The Claude desktop app can also
 [run sessions over SSH](https://code.claude.com/docs/en/desktop-ssh), and [Remote Control](https://code.claude.com/docs/en/remote-control)
-continues a session in a browser. wirepaste is for `claude` in your own terminal.
+continues a session in a browser. wirepaste is for `claude` and `codex` in your own terminal.
 
 ## How it works
 
 ```
-clipboard ── wirepaste ════ ssh ════ wl-paste ── Claude Code
-  your computer                         the server
+clipboard ── wirepaste ════ ssh ════ wl-paste ─┬─ Claude Code
+  your computer                      the server └─ Codex
 ```
 
 To read an image, Claude Code on Linux runs a program called `wl-paste`. wirepaste puts its own `wl-paste` into
-`~/.local/bin` on the server. It asks your computer for the image, through an ssh connection that the app keeps open.
-No port is opened on the server.
+a folder of your `PATH` there, usually `~/.local/bin`. It asks your computer for the image, through an ssh connection that the app
+keeps open. No port is opened on the server.
+
+Codex does not run a program for this. It reads the clipboard of a Wayland desktop, so the same `wl-paste` also plays a desktop that
+has a clipboard and nothing else. One line in `~/.codex/.env` tells Codex where it is, and one entry in its `config.toml` keeps that
+line away from the commands Codex runs.
 
 If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
 cannot tell them apart, for example behind one router, it asks the one you came to last.
@@ -83,17 +88,19 @@ More in [SECURITY.md](SECURITY.md).
 
 | | |
 |---|---|
-| Linux | Tested end to end with OpenSSH and Claude Code 2.1.358 |
+| Linux | Tested end to end with OpenSSH, Claude Code 2.1.358 and Codex 0.180.0 |
 | Windows | Tested end to end under Wine with Microsoft's OpenSSH. CI installs it on a real Windows and reads the clipboard there. **Not yet used on a desktop PC** |
 | macOS | CI installs it on a real macOS and reads the clipboard there. **Nobody has used it on a desktop yet** |
 
-Reports are very welcome, above all from Windows and macOS. A test also pastes into the latest Claude Code every week, so that a
-change there is noticed early.
+Reports are very welcome, above all from Windows and macOS. A test also pastes into the latest Claude Code and Codex every week, so
+that a change there is noticed early.
 
 **Limits**
 
 - The clipboard has to hold one image, or one PNG, JPEG or GIF file.
 - On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
+- Claude Code or Codex has to run on the server you connected, not on another one behind it.
+- Codex installed later? Connect the server once more in the window.
 - With `ssh -X`, Claude Code asks the X clipboard first.
 - sway, i3 and similar Linux desktops do not start apps at login. There, add `wirepaste --login` to your config.
 
@@ -102,4 +109,4 @@ change there is noticed early.
 `./build.sh` needs Go 1.24 or newer and nothing else. The Windows and Linux files of a release are reproducible: check out the
 tag, run `./build.sh <tag>` with the Go version in `.go-version`, and compare with `SHA256SUMS`.
 
-[MIT](LICENSE). Not affiliated with Anthropic.
+[MIT](LICENSE). Not affiliated with Anthropic or OpenAI.

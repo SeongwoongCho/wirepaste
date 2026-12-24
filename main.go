@@ -1,4 +1,4 @@
-// wirepaste lets Claude Code on a server paste images from this computer, over ssh.
+// wirepaste lets Claude Code and Codex on a server paste images from this computer, over ssh.
 //
 // Start it once: it copies itself into the user's profile and opens a small window in the browser. While at
 // least one server is set up, it also starts at login. See agent/main.go for the part on the server.
@@ -21,7 +21,7 @@ import (
 
 var version = "dev" // set by build.sh
 
-const usage = `wirepaste %s: paste images into Claude Code over SSH
+const usage = `wirepaste %s: paste images into Claude Code and Codex over SSH
 
   wirepaste            open the window
   wirepaste --version  print the version

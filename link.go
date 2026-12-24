@@ -291,8 +291,11 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 				mime = "none"
 			}
 			send(value + " " + mime)
-		case verb == "GET":
+		case verb == "GET", verb == "PNG":
 			image, err := clipboardImage()
+			if err == nil && len(image) > 0 && verb == "PNG" {
+				image, err = asPNG(image)
+			}
 			if err != nil {
 				log.Println("clipboard:", err)
 			}
