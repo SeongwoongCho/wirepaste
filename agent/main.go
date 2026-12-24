@@ -1,0 +1,539 @@
+//go:build !windows
+
+// This is the program the desktop app puts on the server, as ~/.local/bin/wl-paste.
+//
+// Claude Code on Linux runs wl-paste to read an image from the clipboard. This one asks the desktop
+// app for it, over the ssh connection that the app keeps open:
+//
+//	Claude Code -> wl-paste -> unix socket -> "wl-paste --wirepaste run" -> ssh -> desktop app
+//
+// The app itself runs it as "wl-paste --wirepaste <command>":
+//
+//	run        holds one connection; stdin and stdout are the ssh link
+//	install    copies itself into a folder of the user's PATH
+//	check      looks for wl-paste the way a terminal does and fetches the clipboard once
+//	uninstall  removes what install created
+//
+// Lines on the link, agent to app: "READY <version>", "PEERS <n>", "TYPES <id>", "GET <id>".
+// App to agent: "<id> <MIME type>|none" for TYPES, "<id> <base64>|none" for GET, and an empty line every
+// few seconds to show that it is still there.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/SeongwoongCho/wirepaste/wire"
+)
+
+const (
+	flag = wire.Flag
+	mark = wire.Mark
+
+	// Claude Code 2.1.358 gives up after 3 s (types) and 30 s (image).
+	typesTimeout = 2200 * time.Millisecond
+	imageTimeout = 28 * time.Second
+	silence      = 20 * time.Second // the app writes every 5 s
+)
+
+func main() {
+	if len(os.Args) < 3 || os.Args[1] != flag {
+		wlPaste(os.Args[1:])
+		return
+	}
+	var err error
+	switch args := os.Args[3:]; os.Args[2] {
+	case "run":
+		err = run(connection(args), age(args))
+	case "install":
+		err = install(has(args, "altv"), has(args, "replace"), has(args, "container"))
+	case "check":
+		err = check()
+	case "env": // started by shellEnv through the user's shell
+		report(environment{filepath.SplitList(os.Getenv("PATH")), os.Getenv("CLAUDE_CONFIG_DIR")})
+	case "version":
+		report(wire.AgentVersion)
+	case "uninstall":
+		err = uninstall(connection(args))
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[2])
+	}
+	if err != nil {
+		fatal(err)
+	}
+}
+
+// connection is the id the app gave this connection.
+func connection(args []string) string {
+	if len(args) > 0 && okID.MatchString(args[0]) {
+		return args[0]
+	}
+	fatal("a connection id is missing")
+	return ""
+}
+
+// age says how long ago the user came to that computer. A connection that was only interrupted keeps its place.
+func age(args []string) time.Duration {
+	if len(args) < 2 {
+		return 0
+	}
+	seconds, _ := strconv.Atoi(args[1])
+	return time.Duration(max(0, min(seconds, 1<<30))) * time.Second
+}
+
+var okID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
+
+func fatal(v any) {
+	fmt.Fprintln(os.Stderr, "wirepaste:", v)
+	os.Exit(1)
+}
+
+func report(v any) {
+	data, _ := json.Marshal(v)
+	fmt.Printf("\n%s%s\n", mark, data)
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func home() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return h
+	}
+	if u, err := user.Current(); err == nil {
+		return u.HomeDir
+	}
+	return "/"
+}
+
+// ---- sockets ----
+//
+// Every connection has a socket of its own, <host>-<client>-<id>: several computers can be connected to one
+// account, and a home folder can be shared by several servers. The id comes from the app, <computer>-<target>.
+
+func cacheDir() string { return filepath.Join(home(), ".cache", "wirepaste") }
+
+func short(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:4])
+}
+
+func hostTag() string {
+	h, _ := os.Hostname()
+	return short(h) + "-"
+}
+
+// clientTag stands for the computer this ssh session came from.
+func clientTag() string {
+	from := os.Getenv("SSH_CONNECTION")
+	if os.Getenv("TMUX") != "" { // tmux keeps the environment of its first login, but knows who attached last
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		out, _ := exec.CommandContext(ctx, "tmux", "show-environment", "SSH_CONNECTION").Output()
+		if v, ok := strings.CutPrefix(string(out), "SSH_CONNECTION="); ok {
+			from = v
+		}
+	}
+	ip, _, _ := strings.Cut(from, " ")
+	return short(ip) + "-"
+}
+
+// sockAddr keeps the path below the 108 bytes a socket address can hold, however long the home folder is.
+func sockAddr(name string) (addr string, done func()) {
+	if d, err := os.Open(cacheDir()); err == nil {
+		if p := fmt.Sprintf("/proc/self/fd/%d", d.Fd()); exists(p) {
+			return p + "/" + name, func() { d.Close() }
+		}
+		d.Close()
+	}
+	return filepath.Join(cacheDir(), name), func() {}
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func dial(name string) (net.Conn, error) {
+	addr, done := sockAddr(name)
+	defer done()
+	return net.Dial("unix", addr)
+}
+
+// links names the sockets of this host, the best one first: the computer this session came from, then the
+// one that the user came to last.
+func links() []string {
+	host, client := hostTag(), clientTag()
+	entries, _ := os.ReadDir(cacheDir())
+	type link struct {
+		name string
+		mine bool
+		at   time.Time
+	}
+	var list []link
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), host)
+		if st, err := e.Info(); ok && err == nil && st.Mode()&os.ModeSocket != 0 {
+			list = append(list, link{e.Name(), strings.HasPrefix(rest, client), st.ModTime()})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].mine != list[j].mine {
+			return list[i].mine
+		}
+		return list[i].at.After(list[j].at)
+	})
+	var names []string
+	for _, l := range list {
+		names = append(names, l.name)
+	}
+	return names
+}
+
+// others counts the live connections whose id does not start with mine.
+func others(mine string) (n int) {
+	for _, name := range links() {
+		if strings.HasPrefix(name[2*len(hostTag()):], mine) {
+			continue
+		}
+		if c, err := dial(name); err == nil {
+			c.Close()
+			n++
+		}
+	}
+	return n
+}
+
+// ---- run ----
+
+type desktop struct {
+	lines  chan []byte // closed when the ssh link is gone
+	stop   chan os.Signal
+	nextID int
+}
+
+// heard remembers when the app last sent something. A big image can take longer than the silence allowed.
+type heard struct {
+	io.Reader
+	at atomic.Int64
+}
+
+func (h *heard) Read(p []byte) (int, error) {
+	n, err := h.Reader.Read(p)
+	h.at.Store(time.Now().Unix())
+	return n, err
+}
+
+func run(id string, age time.Duration) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(cacheDir(), 0o700); err != nil {
+		return err
+	}
+	os.Chmod(cacheDir(), 0o700)
+	removeDead()
+	name := hostTag() + clientTag() + id
+	l, err := listen(name, time.Now().Add(-age))
+	if err != nil {
+		return err
+	}
+	sock := filepath.Join(cacheDir(), name)
+	mine, err := os.Lstat(sock)
+	if err != nil {
+		return err
+	}
+	stillMine := func() bool {
+		now, err := os.Lstat(sock)
+		return err == nil && os.SameFile(mine, now)
+	}
+	defer func() {
+		if stillMine() {
+			os.Remove(sock)
+		}
+	}()
+
+	app := &heard{Reader: os.Stdin}
+	app.at.Store(time.Now().Unix())
+	d := &desktop{lines: make(chan []byte), stop: make(chan os.Signal, 1)}
+	signal.Notify(d.stop, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGPIPE)
+	go func() {
+		defer close(d.lines)
+		r := bufio.NewReaderSize(app, 1<<16)
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			if line = bytes.TrimSpace(line); len(line) > 0 {
+				d.lines <- line
+			}
+		}
+	}()
+	conns := make(chan net.Conn)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conns <- c
+		}
+	}()
+
+	fmt.Printf("\nREADY %d\n", wire.AgentVersion) // the line break ends an unfinished greeting of the shell
+	peers := 0
+	tick := time.NewTicker(3 * time.Second)
+	for {
+		select {
+		case _, ok := <-d.lines: // a late answer, or the end
+			if !ok {
+				return nil
+			}
+		case <-d.stop:
+			return nil
+		case <-tick.C:
+			if time.Since(time.Unix(app.at.Load(), 0)) > silence {
+				return errors.New("the desktop app went silent")
+			}
+			if !stillMine() || !exists(self) {
+				return errors.New("this connection was replaced or its files were removed")
+			}
+			if n := others(id[:8]); n != peers {
+				peers = n
+				fmt.Printf("PEERS %d\n", n)
+			}
+		case c := <-conns:
+			alive := d.serve(c)
+			c.Close()
+			if !alive {
+				return nil
+			}
+		}
+	}
+}
+
+// listen takes over from an older connection with the same id, which may not have noticed yet that it is dead.
+func listen(name string, since time.Time) (net.Listener, error) {
+	tmp := fmt.Sprintf("new-%d", os.Getpid())
+	addr, done := sockAddr(tmp)
+	defer done()
+	from := filepath.Join(cacheDir(), tmp)
+	os.Remove(from)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: addr, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	l.SetUnlinkOnClose(false)
+	os.Chmod(from, 0o600)
+	os.Chtimes(from, since, since)
+	if err := os.Rename(from, filepath.Join(cacheDir(), name)); err != nil {
+		os.Remove(from)
+		return nil, err
+	}
+	return l, nil
+}
+
+// removeDead deletes the sockets that a crash or a power cut left behind.
+func removeDead() {
+	for _, name := range links() {
+		if c, err := dial(name); err == nil {
+			c.Close()
+		} else if errors.Is(err, syscall.ECONNREFUSED) {
+			os.Remove(filepath.Join(cacheDir(), name))
+		}
+	}
+}
+
+func (d *desktop) serve(c net.Conn) (alive bool) {
+	c.SetDeadline(time.Now().Add(time.Second))
+	buf := make([]byte, 16)
+	n, _ := c.Read(buf)
+	verb, limit := string(buf[:n]), imageTimeout
+	switch verb {
+	case "TYPES":
+		limit = typesTimeout
+	case "GET":
+	default:
+		return true
+	}
+	expired := time.After(limit)
+	c.SetDeadline(time.Now().Add(limit + time.Second))
+	d.nextID++
+	fmt.Printf("%s %d\n", verb, d.nextID)
+	want := []byte(fmt.Sprintf("%d ", d.nextID))
+	for {
+		select {
+		case line, ok := <-d.lines:
+			if !ok {
+				return false
+			}
+			if payload, found := bytes.CutPrefix(line, want); found {
+				c.Write(payload)
+				return true
+			}
+		case <-d.stop:
+			return false
+		case <-expired:
+			io.WriteString(c, "late")
+			return true
+		}
+	}
+}
+
+// ---- wl-paste ----
+
+func wlPaste(args []string) {
+	verb := ""
+	for i, a := range args {
+		switch {
+		case a == "-l" || a == "--list-types":
+			verb = "TYPES"
+		case strings.HasPrefix(a, "--type=image/"),
+			(a == "-t" || a == "--type") && i+1 < len(args) && strings.HasPrefix(args[i+1], "image/"):
+			verb = "GET"
+		}
+	}
+	// This server may be a desktop itself. Whoever sits in front of it wants its own clipboard.
+	if os.Getenv("WAYLAND_DISPLAY") != "" && (verb == "" || os.Getenv("SSH_CONNECTION") == "") {
+		execRealWlPaste(args)
+	}
+	if verb == "" {
+		fatal("only --list-types and --type image/... are supported")
+	}
+	payload, err := query(verb)
+	switch {
+	case err != nil:
+		fatal(err)
+	case payload == "none":
+		fatal("no image in the clipboard")
+	case verb == "TYPES":
+		if !strings.HasPrefix(payload, "image/") {
+			fatal("the desktop app sent an answer from another version")
+		}
+		fmt.Println(payload)
+	default:
+		data, err := base64.StdEncoding.DecodeString(payload)
+		if err != nil {
+			fatal("the desktop app sent an answer from another version")
+		}
+		os.Stdout.Write(data)
+	}
+}
+
+// query asks the first computer that is there. It never moves on to another one after that: a paste must not
+// return a picture from somewhere else because the right computer was slow.
+func query(verb string) (string, error) {
+	for _, name := range links() {
+		c, err := dial(name)
+		if err != nil {
+			continue
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(imageTimeout + time.Second))
+		io.WriteString(c, verb)
+		payload, _ := io.ReadAll(c)
+		if len(payload) == 0 || string(payload) == "late" {
+			return "", errors.New("the desktop app did not answer in time")
+		}
+		return string(payload), nil
+	}
+	return "", errors.New("the desktop app is not connected")
+}
+
+func execRealWlPaste(args []string) {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if p := filepath.Join(dir, "wl-paste"); exists(p) && !ours(p) {
+			syscall.Exec(p, append([]string{"wl-paste"}, args...), os.Environ())
+		}
+	}
+}
+
+// ours reports whether p is a copy of this program.
+func ours(p string) bool {
+	data, err := os.ReadFile(p)
+	return err == nil && bytes.Contains(data, []byte(mark))
+}
+
+// ---- check ----
+
+func check() error {
+	var res struct {
+		Path  string `json:"path"` // the wl-paste that a new terminal finds
+		Ours  bool   `json:"ours"`
+		State string `json:"state"` // image, none or an error
+		Size  int    `json:"size,omitempty"`
+	}
+	for _, dir := range shellEnv(true).Path {
+		if p := filepath.Join(dir, "wl-paste"); exists(p) {
+			res.Path, res.Ours = p, ours(p)
+			break
+		}
+	}
+	payload, err := query("GET")
+	data, _ := base64.StdEncoding.DecodeString(payload)
+	switch {
+	case err != nil:
+		res.State = err.Error()
+	case payload == "none" || len(data) == 0:
+		res.State = "none"
+	default:
+		res.State, res.Size = "image", len(data)
+	}
+	report(res)
+	return nil
+}
+
+// ---- uninstall ----
+
+func uninstall(id string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Kept bool `json:"kept"` // another connection still needs the file
+		Mine bool `json:"mine"` // and one of them comes from the same computer, by another address
+	}
+	all := others(id)
+	res.Kept, res.Mine = all > 0, all > others(id[:8])
+	if !res.Kept {
+		if err := os.Remove(self); err != nil {
+			return err
+		}
+		if exists(self + backup) {
+			os.Rename(self+backup, self)
+		}
+		for _, name := range links() {
+			os.Remove(filepath.Join(cacheDir(), name))
+		}
+		os.Remove(cacheDir())
+	}
+	report(res)
+	return nil
+}

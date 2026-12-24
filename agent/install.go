@@ -1,0 +1,330 @@
+//go:build !windows
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/SeongwoongCho/wirepaste/wire"
+)
+
+const backup = ".before-wirepaste" // a wl-paste that was there first, put back by uninstall
+
+type installed struct {
+	Agent    string   `json:"agent,omitempty"`
+	Foreign  string   `json:"foreign,omitempty"` // another tool's wl-paste; nothing was changed
+	Warnings []string `json:"warnings"`
+}
+
+func install(altV, replace, container bool) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	env := shellEnv(true)
+	res := installed{Warnings: []string{}}
+	candidates := []string{filepath.Join(home(), ".local", "bin")}
+	if d := claudeDir(env.Path); strings.HasPrefix(d, home()+"/") {
+		candidates = append(candidates, d)
+	}
+	if container || os.Getuid() == 0 { // root rarely has ~/.local/bin in PATH
+		candidates = append(candidates, "/usr/local/bin")
+	}
+	dir, foreign := place(env.Path, shellEnv(false).Path, candidates)
+	if foreign != "" && !replace {
+		res.Foreign = foreign
+		report(res)
+		return nil
+	}
+	if foreign != "" {
+		dir = filepath.Dir(foreign)
+		if err := os.Rename(foreign, foreign+backup); err != nil {
+			return err
+		}
+	}
+	if dir == "" { // no suitable folder yet
+		dir = filepath.Join(home(), ".local", "bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		// Many shells add ~/.local/bin to PATH only when it exists at login.
+		if has(shellEnv(true).Path, dir) {
+			res.Warnings = append(res.Warnings, "relogin")
+		} else {
+			res.Warnings = append(res.Warnings, "path "+dir)
+		}
+	}
+	res.Agent = filepath.Join(dir, "wl-paste")
+	fmt.Println() // ends this program if the app has gone away: then the app may have cleaned up here already
+	if versionOf(res.Agent) <= wire.AgentVersion {
+		mode := os.FileMode(0o755)
+		if !strings.HasPrefix(dir, home()+"/") {
+			mode = 0o700 // other users of the server pass over it and find what they had before
+		}
+		if err := copyTo(self, res.Agent, mode); err != nil {
+			return err
+		}
+	}
+	for _, d := range env.Path {
+		if p := filepath.Join(d, "wl-paste"); exists(p) {
+			if !ours(p) {
+				res.Warnings = append(res.Warnings, "shadowed "+p)
+			}
+			break
+		}
+	}
+	if claudeDir(env.Path) == "" {
+		res.Warnings = append(res.Warnings, "noclaude")
+	}
+	if altV {
+		config := env.Config
+		if !filepath.IsAbs(config) {
+			config = filepath.Join(home(), ".claude")
+		}
+		if w := bindAltV(filepath.Join(config, "keybindings.json")); w != "" {
+			res.Warnings = append(res.Warnings, w)
+		}
+	}
+	report(res)
+	return nil
+}
+
+// place picks a folder that the user's terminals already have in PATH, before any other wl-paste, so that a
+// running Claude Code finds the new one at once. It prefers folders that a non-login shell knows too.
+// foreign is another tool's wl-paste that has to give way first.
+func place(login, plain, candidates []string) (dir, foreign string) {
+	block := len(login)
+	for i, d := range login {
+		if p := filepath.Join(d, "wl-paste"); exists(p) && !ours(p) {
+			block, foreign = i, p
+			break
+		}
+	}
+	usable := func(d string) bool {
+		for i, p := range login {
+			if p == d {
+				return i < block && writable(d)
+			}
+		}
+		return false
+	}
+	for _, d := range candidates { // an update stays where it is
+		if usable(d) && ours(filepath.Join(d, "wl-paste")) {
+			return d, ""
+		}
+	}
+	for _, paths := range [][]string{plain, login} {
+		for _, d := range candidates {
+			if usable(d) && has(paths, d) {
+				return d, ""
+			}
+		}
+	}
+	if d := filepath.Dir(foreign); foreign != "" && has(candidates, d) && writable(d) {
+		return "", foreign
+	}
+	return "", ""
+}
+
+// versionOf asks an installed copy. Another computer may have brought a newer one.
+func versionOf(p string) (version int) {
+	if !ours(p) {
+		return 0
+	}
+	out, _ := exec.Command(p, flag, "version").Output()
+	json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(out), []byte(mark)), &version)
+	return version
+}
+
+func writable(dir string) bool {
+	const wok = 2
+	return exists(dir) && syscall.Access(dir, wok) == nil
+}
+
+func copyTo(from, to string, mode os.FileMode) error {
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	return replaceFile(to, data, mode)
+}
+
+// replaceFile never leaves a half-written file behind.
+func replaceFile(p string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if e := tmp.Chmod(mode); err == nil {
+		err = e
+	}
+	if e := tmp.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), p)
+}
+
+func claudeDir(path []string) string {
+	for _, dir := range append(append([]string{}, path...), filepath.Join(home(), ".local", "bin"), filepath.Join(home(), ".claude", "local")) {
+		if st, err := os.Stat(filepath.Join(dir, "claude")); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return dir
+		}
+	}
+	return ""
+}
+
+type environment struct {
+	Path   []string
+	Config string // CLAUDE_CONFIG_DIR
+}
+
+// shellEnv asks the user's own shell what a terminal gets. It starts this program again inside that shell,
+// so it needs no shell syntax and works with bash, zsh, fish, tcsh and plain sh alike.
+func shellEnv(login bool) environment {
+	fallback := environment{Path: filepath.SplitList(os.Getenv("PATH"))}
+	self, err := os.Executable()
+	if err != nil {
+		return fallback
+	}
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = passwdShell()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, "-ic", "'"+self+"' "+flag+" env")
+	if login {
+		cmd.Args[0] = "-" + filepath.Base(shell) // how sshd asks for a login shell
+	}
+	cmd.Env = append(os.Environ(), "TERM=dumb")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.WaitDelay = time.Second
+	out, _ := cmd.Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		var env environment
+		if text, ok := strings.CutPrefix(line, mark); ok && json.Unmarshal([]byte(text), &env) == nil {
+			return env
+		}
+	}
+	return fallback
+}
+
+func passwdShell() string {
+	data, _ := os.ReadFile("/etc/passwd")
+	uid := strconv.Itoa(os.Getuid())
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Split(line, ":"); len(f) == 7 && f[2] == uid && f[6] != "" {
+			return f[6]
+		}
+	}
+	return "/bin/sh"
+}
+
+// bindAltV adds alt+v to Claude Code's key bindings, because Windows Terminal keeps Ctrl+V for itself.
+// It returns a warning, or "".
+func bindAltV(file string) string {
+	const unreadable = "keybindings"
+	if real, err := filepath.EvalSymlinks(file); err == nil {
+		file = real
+	}
+	data, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return unreadable
+	}
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(file); err == nil {
+		mode = st.Mode().Perm()
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}\n")
+	}
+	changed, warning := withAltV(data)
+	if changed == nil {
+		return warning
+	}
+	if again, w := withAltV(changed); again != nil || w != "" { // did it end up in the right place?
+		return unreadable
+	}
+	if os.MkdirAll(filepath.Dir(file), 0o755) != nil || replaceFile(file, changed, mode) != nil {
+		return unreadable
+	}
+	return ""
+}
+
+// withAltV returns keybindings.json with the binding added and every other byte as it was, or nil if there is
+// nothing to add.
+func withAltV(data []byte) (changed []byte, warning string) {
+	const unreadable, taken = "keybindings", "altv"
+	const key = `"alt+v": "chat:imagePaste"`
+	const block = `{ "context": "Chat", "bindings": { ` + key + ` } }`
+	var root map[string]json.RawMessage
+	if json.Unmarshal(data, &root) != nil || root == nil {
+		return nil, unreadable
+	}
+	list, ok := root["bindings"]
+	if !ok {
+		return insertFirst(data, `"bindings": [`+block+`]`, data), ""
+	}
+	var blocks []json.RawMessage
+	if json.Unmarshal(list, &blocks) != nil || blocks == nil {
+		return nil, unreadable
+	}
+	var chat []json.RawMessage
+	for _, raw := range blocks {
+		var b struct {
+			Context  string
+			Bindings json.RawMessage
+		}
+		if json.Unmarshal(raw, &b) != nil || b.Context != "Chat" {
+			continue
+		}
+		var keys map[string]any
+		if json.Unmarshal(b.Bindings, &keys) != nil || keys == nil {
+			return nil, unreadable
+		}
+		switch cur, bound := keys["alt+v"]; {
+		case bound && cur == "chat:imagePaste":
+			return nil, ""
+		case bound:
+			return nil, taken
+		}
+		chat = []json.RawMessage{raw, b.Bindings}
+	}
+	if chat == nil {
+		return insertFirst(data, block, data, list), ""
+	}
+	return insertFirst(data, key, data, list, chat[0], chat[1]), ""
+}
+
+// insertFirst puts text at the start of the last JSON value in path. Each value is a verbatim part of the one
+// before it.
+func insertFirst(data []byte, text string, path ...json.RawMessage) []byte {
+	at := 0
+	for _, part := range path {
+		at += bytes.Index(data[at:], part)
+	}
+	inner := path[len(path)-1]
+	open := bytes.IndexAny(inner, "{[") + 1
+	at += open
+	rest := bytes.TrimLeft(inner[open:], " \t\r\n")
+	if rest[0] != '}' && rest[0] != ']' {
+		space := inner[open : len(inner)-len(rest)]
+		text = string(space) + text + ","
+	}
+	return append(append(append([]byte{}, data[:at]...), text...), data[at:]...)
+}

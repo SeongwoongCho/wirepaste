@@ -1,0 +1,263 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ownKey is the key that this app makes for itself when the user logs in with a password or a passphrase.
+func ownKey() string { return filepath.Join(sshDir(), "wirepaste_ed25519") }
+
+// effective is what ssh makes of the target after reading the user's config (ssh -G).
+func (t Target) effective() map[string][]string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sshTool("ssh"), append([]string{"-G"}, t.sshArgs("")...)...)
+	noWindow(cmd)
+	out, _ := cmd.Output()
+	v := map[string][]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		v[key] = append(v[key], value)
+	}
+	return v
+}
+
+func first(list []string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	return list[0]
+}
+
+// proxied means that another program or server stands between ssh and the target. It would ask through the same
+// askpass, and it would count every refused question as a failed login. So nobody types a secret there.
+func proxied(effective map[string][]string) bool {
+	return first(effective["proxyjump"]) != "" || first(effective["proxycommand"]) != ""
+}
+
+func expandHome(p string) string {
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		return filepath.Join(homeDir(), rest)
+	}
+	return p
+}
+
+// ---- host keys ----
+
+// hostKey learns the key of a server that ssh does not know yet, without offering any login to it.
+func (t Target) hostKey(ctx context.Context) (fingerprint, lines string) {
+	dir, err := os.MkdirTemp(appDir(), "known-")
+	if err != nil {
+		return "", ""
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "known_hosts")
+	t.run(ctx, "true", call{limit: 30 * time.Second, opts: []string{
+		`UserKnownHostsFile="` + filepath.ToSlash(file) + `"`, "StrictHostKeyChecking=accept-new", "UpdateHostKeys=no",
+		"PubkeyAuthentication=no", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no",
+		"GSSAPIAuthentication=no", "HostbasedAuthentication=no"}})
+	data, _ := os.ReadFile(file)
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) >= 3 { // name, type, key
+			if key, err := base64.StdEncoding.DecodeString(f[2]); err == nil {
+				sum := sha256.Sum256(key)
+				return f[1] + " SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), strings.TrimSpace(line)
+			}
+		}
+	}
+	return "", ""
+}
+
+// trust writes exactly the key that the user has seen and approved.
+func (t Target) trust(line string) error {
+	file := firstFile(first(t.effective()["userknownhostsfile"]), homeDir())
+	if !filepath.IsAbs(file) || file == os.DevNull {
+		file = filepath.Join(sshDir(), "known_hosts")
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	old, _ := os.ReadFile(file)
+	if len(old) > 0 && old[len(old)-1] != '\n' {
+		line = "\n" + line
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line + "\n")
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	return err
+}
+
+// firstFile takes the first name from a list that ssh -G prints. It separates them with spaces and does not quote
+// them, although a home folder like C:\Users\Kim Lee has a space of its own.
+func firstFile(list, home string) string {
+	slashes := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, `\`, "/"), "//", "/") }
+	list, home = slashes(list), slashes(home)
+	if len(list) > len(home) && strings.EqualFold(list[:len(home)], home) {
+		return home + first(strings.Fields(list[len(home):]))
+	}
+	return expandHome(first(strings.Fields(list)))
+}
+
+// ---- password or passphrase, once ----
+
+// lockedKey finds a key that ssh would use here if it knew the passphrase.
+func (t Target) lockedKey(effective map[string][]string) string {
+	for _, p := range effective["identityfile"] {
+		p = expandHome(p)
+		if !exists(p) {
+			continue
+		}
+		cmd := exec.Command(sshTool("ssh-keygen"), "-y", "-P", "", "-f", p)
+		noWindow(cmd)
+		if out, err := cmd.CombinedOutput(); err != nil && strings.Contains(string(out), "passphrase") {
+			return p
+		}
+	}
+	return ""
+}
+
+const (
+	addKeyScript = `umask 077; k=$(cat); d="${HOME:?}/.ssh"; f="$d/authorized_keys"; [ -n "$k" ] || exit 1; mkdir -p "$d" && touch "$f" || exit 1; ` +
+		`grep -qF "$k" "$f" && exit 0; { [ -z "$(tail -c 1 "$f")" ] || echo; echo "restrict $k wirepaste"; } >> "$f"; grep -qF "$k" "$f"`
+
+	// Works on a copy, so that a full disk or a missing tool can never damage the file that lets people log in.
+	dropKeyScript = `umask 077; k=$(cat); f=$(readlink -f "${HOME:?}/.ssh/authorized_keys"); [ -n "$k" ] && [ -f "$f" ] || exit 1; ` +
+		`grep -qF "$k" "$f"; case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac; ` +
+		`n=$(mktemp "$f.XXXXXX") && cp -p "$f" "$n" || exit 1; grep -vF "$k" "$f" > "$n"; ` +
+		`if [ $? -le 1 ] && ! grep -qF "$k" "$n"; then mv -f "$n" "$f"; else rm -f "$n"; exit 1; fi; ! grep -qF "$k" "$f"`
+)
+
+// publicKey returns the type and the key, without the comment that people may edit on the server.
+func publicKey() (string, error) {
+	data, err := os.ReadFile(ownKey() + ".pub")
+	if err != nil {
+		return "", err
+	}
+	f := strings.Fields(string(data))
+	if len(f) < 2 {
+		return "", fmt.Errorf("%s.pub is damaged", ownKey())
+	}
+	return f[0] + " " + f[1], nil
+}
+
+func makeOwnKey() (public string, err error) {
+	if !exists(ownKey()) {
+		if err := os.MkdirAll(sshDir(), 0o700); err != nil {
+			return "", err
+		}
+		cmd := exec.Command(sshTool("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "wirepaste", "-f", ownKey())
+		noWindow(cmd)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", &sshError{Code: "local", Detail: "ssh-keygen: " + err.Error() + " " + string(out)}
+		}
+	}
+	return publicKey()
+}
+
+// login uses the password or passphrase once, to register a key made for this app. ssh asks for it through
+// SSH_ASKPASS, which is this same program (see askpass). It is never stored.
+// Once registered has been called, the server may hold the key, whatever happens next.
+func (t *Target) login(ctx context.Context, secret string, registered func()) error {
+	key, err := makeOwnKey()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	v := t.effective()
+	if first(v["hostname"]) == "" { // without it no question from ssh can be judged
+		return &sshError{Code: "local", Detail: "ssh -G gave no answer"}
+	}
+	if proxied(v) {
+		return &sshError{Code: "input", Detail: t.Host}
+	}
+	names := []string{first(v["user"]) + "@" + first(v["hostname"])}
+	if alias := first(v["hostkeyalias"]); alias != "" {
+		names = append(names, first(v["user"])+"@"+alias)
+	}
+	// The path is relative, because ssh for Windows cannot start a program below a folder whose name has letters like é or 한.
+	env := []string{"SSH_ASKPASS=." + string(filepath.Separator) + filepath.Base(self), "SSH_ASKPASS_REQUIRE=force", "WIREPASTE_ASKPASS=1", "WIREPASTE_SECRET=" + secret,
+		"WIREPASTE_FOR=" + strings.Join(names, "\n")}
+	if os.Getenv("DISPLAY") == "" {
+		env = append(env, "DISPLAY=:0") // ssh before 8.4 only uses askpass with a DISPLAY
+	}
+	opts := []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PreferredAuthentications=publickey,password,keyboard-interactive"}
+	if t.lockedKey(v) == "" {
+		opts = append(opts, "PubkeyAuthentication=no") // those keys were refused already
+	}
+	plain := *t
+	plain.OwnKey = false
+	_, err = plain.run(ctx, sh(addKeyScript), call{env: env, dir: filepath.Dir(self), stdin: strings.NewReader(key), opts: opts})
+	var e *sshError
+	if errors.As(err, &e) && (e.Code == "auth" || e.Code == "hostkey" || e.Code == "hostchanged") {
+		return err // never got in
+	}
+	registered()
+	if err != nil {
+		return err
+	}
+	own := *t
+	own.OwnKey = true
+	if _, err := own.run(ctx, "true", call{}); err != nil {
+		return err
+	}
+	t.OwnKey = true
+	return nil
+}
+
+// askpass decides whether a question from ssh gets the secret: only the passphrase of a key, which stays on this
+// computer, or the password for exactly the server that the user is looking at.
+func askpass(prompt string, env func(string) string) (answer string, ok bool) {
+	secret := env("WIREPASTE_SECRET")
+	p := strings.ToLower(strings.TrimSpace(prompt))
+	if strings.HasPrefix(p, "enter passphrase for ") {
+		return secret, true // stays on this computer
+	}
+	for _, word := range []string{"yes/no", "passphrase", "code", "token", "otp", "one-time", "new password"} {
+		if strings.Contains(p, word) {
+			return "", false
+		}
+	}
+	for _, name := range strings.Split(strings.ToLower(env("WIREPASTE_FOR")), "\n") {
+		user, host, _ := strings.Cut(name, "@")
+		if i := strings.LastIndex(name, "@"); i >= 0 {
+			user, host = name[:i], name[i+1:]
+		}
+		// ssh before 9.0 cuts long names in this question
+		if strings.HasPrefix(p, user+"@"+host+"'s password:") || strings.HasPrefix(p, "("+user+"@"+host+") ") ||
+			strings.HasPrefix(p, fmt.Sprintf("%.30s@%.128s's password:", user, host)) {
+			return secret, true
+		}
+	}
+	if strings.Contains(p, "'s password:") || strings.HasPrefix(p, "(") && strings.Contains(p, "@") {
+		return "", false
+	}
+	return secret, true // "Password: ", from versions of ssh that do not say whose; there is no server in between
+}
+
+// dropKey removes this app's key from the server.
+func (t Target) dropKey(ctx context.Context) error {
+	key, err := publicKey()
+	if err != nil {
+		return err
+	}
+	_, err = t.run(ctx, sh(dropKeyScript), call{stdin: bytes.NewReader([]byte(key)), limit: 40 * time.Second})
+	return err
+}

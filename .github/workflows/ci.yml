@@ -1,0 +1,55 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # does the latest Claude Code still paste?
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: .go-version, cache: false }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish tcsh ksh busybox openssh-server tmux
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Build everything twice and compare
+        run: |
+          ./build.sh v0.0.0 && sha256sum dist/* > /tmp/sums
+          ./build.sh v0.0.0 && sha256sum -c /tmp/sums
+      - run: test -z "$(gofmt -l .)" && go vet ./... && GOOS=windows go vet . && GOOS=darwin go vet .
+      - run: go test ./...
+      - name: An account with a password
+        run: |
+          sudo useradd -m -s /bin/bash alice && echo alice:correct-horse | sudo chpasswd
+          printf 'PasswordAuthentication yes\n' | sudo tee /etc/ssh/sshd_config.d/00-ci.conf
+          sudo mkdir -p /run/sshd && sudo systemctl restart ssh
+      - name: End to end, with OpenSSH, Docker and a password login
+        run: go test -run E2E -v .
+        env:
+          WIREPASTE_E2E: 1
+          WIREPASTE_E2E_LOGIN: alice@127.0.0.1
+          WIREPASTE_E2E_PASSWORD: correct-horse
+      - run: |
+          go test ./agent -run '^$' -fuzz FuzzWithAltV -fuzztime 20s
+          go test . -run '^$' -fuzz FuzzDecodeDIB -fuzztime 20s
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: .go-version, cache: false }
+      - run: ./build.sh agents
+        shell: bash
+      - run: go vet . && go test -v .
+        shell: bash

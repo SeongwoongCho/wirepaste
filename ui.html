@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wirepaste</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 11c0 16 20 16 20 0' fill='none' stroke='%23d9481f' stroke-width='5'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bench: #e8e5dc; --panel: #f6f4ee; --ink: #20231f; --soft: #666a60; --line: #c9c5b8;
+  --cable: #d9481f; --live: #14794c; --field: #fffefa; --on-ink: #f6f4ee;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bench: #171a17; --panel: #212521; --ink: #eceae1; --soft: #a0a598; --line: #3c423b;
+    --cable: #ff7a4d; --live: #4fc98d; --field: #191c19; --on-ink: #171a17; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; background: var(--bench); color: var(--ink);
+  font: 16px/1.6 "Segoe UI Variable Text", "Segoe UI", -apple-system, Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans", "Noto Sans CJK KR", sans-serif;
+  word-break: keep-all; overflow-wrap: anywhere; }
+main { max-width: 680px; margin: 0 auto; padding: 36px 24px 28px; }
+h1, h2, p { margin: 0; }
+h1 { text-wrap: balance; font-size: 27px; line-height: 1.35; font-weight: 800; letter-spacing: -.02em; }
+h2 { font-size: 18px; font-weight: 700; }
+.lead { color: var(--soft); margin-top: 8px; }
+code, .mono { font-family: "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; font-size: .92em; }
+section { margin-top: 28px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 22px; }
+
+/* one cable per connection: this PC on the left, Claude Code on the right */
+.link + .link { margin-top: 14px; }
+.run { display: grid; grid-template-columns: auto minmax(70px, 1fr) auto; align-items: start; }
+.jack { border: 2px solid var(--ink); border-radius: 5px; padding: 7px 13px; font-weight: 700; background: var(--field); max-width: 270px; }
+.jack small { display: block; font-weight: 400; color: var(--soft); }
+.cable { width: 100%; height: 64px; margin-top: 20px; overflow: visible; }
+.cable path { fill: none; stroke: var(--cable); stroke-width: 5; stroke-dasharray: 3 9; vector-effect: non-scaling-stroke; }
+.connected .cable path { stroke: var(--live); stroke-dasharray: none; }
+.connecting .cable path { animation: feed 1s linear infinite; }
+@keyframes feed { to { stroke-dashoffset: -12; } }
+.status { display: flex; gap: 14px; justify-content: space-between; align-items: baseline; margin-top: 6px; }
+.status b { color: var(--cable); }
+.connected .status b { color: var(--live); }
+.status span { color: var(--soft); }
+.actions { display: flex; gap: 18px; }
+
+label { display: block; font-weight: 700; margin-bottom: 6px; }
+input { width: 100%; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--soft); border-radius: 5px; padding: 10px 12px; }
+.row { display: flex; gap: 10px; }
+.row > input { flex: 1; min-width: 0; }
+.hint { color: var(--soft); font-size: 14px; margin-top: 8px; }
+button { font: inherit; font-weight: 700; border-radius: 5px; padding: 10px 18px; border: 2px solid var(--ink); background: var(--ink); color: var(--on-ink); cursor: pointer; white-space: nowrap; }
+button.plain { background: none; color: var(--ink); border-color: var(--line); }
+button.text { background: none; border: 0; color: var(--soft); padding: 4px 0; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+button:hover:not(:disabled) { border-color: var(--cable); }
+button.text:hover { color: var(--ink); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--cable); outline-offset: 2px; }
+.choices { display: grid; gap: 8px; margin-top: 14px; }
+.choices button { display: flex; justify-content: space-between; gap: 16px; text-align: left; background: var(--field); color: var(--ink); border: 1px solid var(--line); white-space: normal; }
+.choices small { font-weight: 400; color: var(--soft); text-align: right; }
+.note { border-left: 4px solid var(--cable); padding: 2px 0 2px 14px; margin-top: 18px; }
+.note.good { border-color: var(--live); }
+.note pre { white-space: pre-wrap; font-size: 13px; color: var(--soft); margin: 6px 0 0; max-height: 130px; overflow: auto; }
+.note > button { margin-top: 10px; }
+.note form { margin-top: 10px; }
+.note ul { margin: 6px 0 0; padding-left: 20px; }
+.field { margin-top: 18px; }
+footer { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 30px; }
+@media (max-width: 520px) { .run { grid-template-columns: 1fr; } .cable { display: none; } .jack { max-width: none; margin-top: 8px; } }
+@media (prefers-reduced-motion: reduce) { .connecting .cable path { animation: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="title"></h1>
+    <p class="lead" id="lead"></p>
+  </header>
+  <section id="problem" class="note" hidden></section>
+  <section id="links"></section>
+  <section id="add" class="panel" hidden>
+    <form id="server">
+      <label for="host" id="host-label"></label>
+      <div class="row">
+        <input id="host" class="mono" list="hosts" placeholder="user@server" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <button id="go"></button>
+      </div>
+      <datalist id="hosts"></datalist>
+      <p class="hint" id="host-hint"></p>
+    </form>
+    <div id="result" aria-live="polite"></div>
+  </section>
+  <footer id="footer"></footer>
+</main>
+<script>
+"use strict";
+const en = {
+  empty: "Paste images into Claude Code on your server",
+  emptyLead: "Type the address you use with ssh. After that, an image you copy here can be pasted there.",
+  live: key => `Copy an image, then press ${key} in Claude Code`,
+  waiting: "Not connected yet",
+  lead: "You can close this window. wirepaste keeps running and starts again when you log in.",
+  missing: p => `wirepaste needs the ${p} package to read your clipboard. Install it; no restart needed.`,
+  problem: "The settings could not be saved:",
+  server: "Server", connect: "Connect", hint: "Whatever you type after ssh, including options such as -p, -i and -J.",
+  here: "This computer", onServer: "Claude Code",
+  states: { connected: "Connected", connecting: "Connecting…", error: "Not connected" },
+  sent: (n, at) => `${n} image${n === 1 ? "" : "s"} sent, the last at ${at}`,
+  test: "Test", disconnect: "Disconnect", tryNow: "Try now", retrying: "wirepaste keeps trying.",
+  peers: "Another computer is connected to this account as well. Each one normally pastes its own images. Inside a container or behind a jump host the server cannot tell them apart and asks the one you came to last.",
+  prefer: "Use this computer",
+  add: "Add another server", cancel: "Cancel", quit: "Quit", uninstall: "Uninstall",
+  loggingIn: "Logging in…", installing: "Setting up the server…", registering: "Logging in once…", testing: "Testing…",
+  where: "Where does Claude Code run?", direct: "On the server itself", directNote: "not in a container",
+  user: "User inside the container (only if it is not the default one)",
+  fingerprint: "Its key:", trustHint: "Continue if this is your server. ssh remembers it, so you are asked only once.", trust: "Trust this server",
+  jumpKey: "ssh does not know a server on the way to it. Connect once in a terminal, then try again here.",
+  password: "SSH password", passphrase: k => `Passphrase of ${k}`, either: k => `SSH password, or the passphrase of ${k}`,
+  login: "Log in", copy: "Copy",
+  once: "Used once and never stored. wirepaste makes a key of its own, ~/.ssh/wirepaste_ed25519, and adds it to your account on the server.",
+  orLine: "Or let it in yourself: run this line in a terminal on the server, then press Connect again.",
+  keysOnly: "This server only accepts SSH keys, and it refused yours. If your key file has another name, type it too: -i path/to/key user@server",
+  jumpHost: "Another server is on the way to this one. It has to let you in without a question, so load its key with ssh-add first.",
+  reinstall: "Install it again", replace: "Replace it", replaceHint: "Uninstalling wirepaste puts the old one back.",
+  works: size => `It works. The server just read the image in your clipboard (${size}).`,
+  worksEmpty: "The connection works. There is no image in your clipboard now; copy one and test again.",
+  notOurs: p => p ? `A terminal on the server finds another wl-paste first: ${p}` : "A new terminal on the server does not find wl-paste. Put ~/.local/bin into its PATH.",
+  confirmOff: s => `Disconnect ${s}? This also removes wirepaste from the server.`,
+  confirmQuit: "Quit wirepaste? It starts again when you log in.",
+  confirmUninstall: "Remove wirepaste from this computer and from all connected servers?",
+  quitDone: "wirepaste has stopped", quitLead: "Start it again to paste images.",
+  removing: "Removing…", removed: "wirepaste is gone from this computer", removedLead: "It is gone from your servers too. Only the Alt+V key binding of Claude Code stays.",
+  left: "These servers could not be cleaned up. Delete there by hand:", leftKey: "the line that ends in “wirepaste” in ~/.ssh/authorized_keys",
+  advice: {
+    hostkey: "This is the first connection to this server.",
+    hostchanged: "The server identifies itself with a different key than before. If it was reinstalled, connect once with ssh in a terminal and follow what it says. If not, do not continue.",
+    auth: "The server refused the login.",
+    network: "The server cannot be reached. Check the address and your network or VPN.",
+    system: "This server is not supported. It has to run Linux on x86-64 or ARM64.",
+    foreign: "Another tool has put its own wl-paste on this server.",
+    input: "This address was not understood.",
+    old: "The server has an older version of wirepaste.",
+    deleted: "wirepaste was deleted on this server, so it was left that way.",
+    local: "Something went wrong on this computer.",
+    remote: "The server reported an error.",
+    gone: "wirepaste is not running, or this window has expired. Start wirepaste again.",
+    nossh: { windows: "ssh is missing. In Windows Settings, open Optional features and add OpenSSH Client.", linux: "ssh is missing. Install the openssh-client package.", darwin: "ssh is missing." },
+  },
+  warnings: {
+    relogin: "One last step: start Claude Code again in a new SSH session or a new tmux window. Shells that are already open do not know ~/.local/bin yet, because it did not exist before.",
+    docker: "Docker on this server does not let your account list containers. If Claude Code runs in one, ask for access to Docker and connect again.",
+    path: d => `${d} is not in your PATH on the server. Add export PATH="${d}:$PATH" to your shell's startup file, then start Claude Code again.`,
+    shadowed: p => `Another wl-paste is found first: ${p}. Put ~/.local/bin at the start of your PATH on the server.`,
+    noclaude: "Claude Code was not found for this user. If you run it as another user or in a container, connect to that one instead.",
+    altv: "Claude Code already uses Alt+V for something else, so that was left alone. Paste with Ctrl+V if your terminal passes it on.",
+    keybindings: "Claude Code's keybindings.json could not be read, so Alt+V was not added.",
+  },
+};
+const ko = {
+  empty: "서버의 Claude Code에 이미지를 붙여넣으세요",
+  emptyLead: "ssh로 접속할 때 쓰는 주소를 입력하세요. 그다음부터 이 컴퓨터에서 복사한 이미지를 서버에서 붙여넣을 수 있습니다.",
+  live: key => `이미지를 복사하고 Claude Code에서 ${key}를 누르세요`,
+  waiting: "아직 연결되지 않았습니다",
+  lead: "이 창은 닫아도 됩니다. wirepaste는 계속 실행되고, 로그인할 때 자동으로 시작합니다.",
+  missing: p => `클립보드를 읽으려면 ${p} 패키지가 필요합니다. 설치하면 바로 적용됩니다.`,
+  problem: "설정을 저장하지 못했습니다:",
+  server: "서버", connect: "연결", hint: "ssh 뒤에 입력하는 내용을 그대로 쓰세요. -p, -i, -J 같은 옵션도 됩니다.",
+  here: "이 컴퓨터", onServer: "Claude Code",
+  states: { connected: "연결됨", connecting: "연결 중…", error: "연결 안 됨" },
+  sent: (n, at) => `이미지 ${n}장 보냄, 마지막 ${at}`,
+  test: "테스트", disconnect: "연결 해제", tryNow: "지금 다시 시도", retrying: "자동으로 계속 시도합니다.",
+  peers: "다른 컴퓨터도 이 계정에 연결되어 있습니다. 보통은 각자 자기 이미지를 붙여넣습니다. 컨테이너 안이거나 점프 호스트를 거치면 서버가 둘을 구별하지 못해, 마지막에 쓰기 시작한 컴퓨터의 이미지를 가져옵니다.",
+  prefer: "이 컴퓨터 사용",
+  add: "서버 추가", cancel: "취소", quit: "종료", uninstall: "제거",
+  loggingIn: "로그인하는 중…", installing: "서버를 준비하는 중…", registering: "한 번 로그인하는 중…", testing: "테스트하는 중…",
+  where: "Claude Code를 어디에서 쓰나요?", direct: "서버에서 바로", directNote: "컨테이너 아님",
+  user: "컨테이너 안의 사용자 (기본 사용자가 아닐 때만)",
+  fingerprint: "서버의 키:", trustHint: "내 서버가 맞으면 계속하세요. ssh가 기억하므로 다시 묻지 않습니다.", trust: "이 서버를 신뢰",
+  jumpKey: "이 서버로 가는 길에 있는 다른 서버를 ssh가 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
+  password: "SSH 비밀번호", passphrase: k => `${k}의 암호`, either: k => `SSH 비밀번호 또는 ${k}의 암호`,
+  login: "로그인", copy: "복사",
+  once: "한 번만 쓰고 저장하지 않습니다. 대신 전용 키 ~/.ssh/wirepaste_ed25519를 만들어 서버 계정에 추가합니다.",
+  orLine: "또는 직접 허용할 수도 있습니다. 서버의 터미널에서 이 줄을 실행한 뒤 연결을 다시 누르세요.",
+  keysOnly: "이 서버는 SSH 키로만 로그인할 수 있는데, 가진 키를 거부했습니다. 키 파일 이름이 다르면 함께 입력하세요: -i 키파일 user@server",
+  jumpHost: "이 서버로 가는 길에 다른 서버가 있습니다. 그 서버는 질문 없이 들어갈 수 있어야 하니, 먼저 ssh-add로 키를 올려 두세요.",
+  reinstall: "다시 설치", replace: "바꾸기", replaceHint: "wirepaste를 제거하면 원래 것으로 되돌립니다.",
+  works: size => `잘 됩니다. 서버가 방금 클립보드의 이미지를 읽었습니다 (${size}).`,
+  worksEmpty: "연결은 잘 됩니다. 지금 클립보드에 이미지가 없으니, 하나 복사하고 다시 테스트하세요.",
+  notOurs: p => p ? `서버의 터미널이 다른 wl-paste를 먼저 찾습니다: ${p}` : "서버의 새 터미널이 wl-paste를 찾지 못합니다. PATH에 ~/.local/bin을 넣으세요.",
+  confirmOff: s => `${s} 연결을 해제할까요? 서버에 설치한 wirepaste도 지웁니다.`,
+  confirmQuit: "wirepaste를 종료할까요? 다음 로그인 때 다시 시작합니다.",
+  confirmUninstall: "이 컴퓨터와 연결된 모든 서버에서 wirepaste를 제거할까요?",
+  quitDone: "wirepaste를 종료했습니다", quitLead: "이미지를 붙여넣으려면 다시 실행하세요.",
+  removing: "제거하는 중…", removed: "이 컴퓨터에서 wirepaste를 제거했습니다", removedLead: "서버에서도 지웠습니다. Claude Code의 Alt+V 단축키만 남습니다.",
+  left: "아래 서버는 정리하지 못했습니다. 직접 지워 주세요:", leftKey: "~/.ssh/authorized_keys에서 “wirepaste”로 끝나는 줄",
+  advice: {
+    hostkey: "이 서버에 처음 접속합니다.",
+    hostchanged: "서버의 키가 예전과 다릅니다. 서버를 다시 설치했다면 터미널에서 ssh로 한 번 접속해 안내를 따르세요. 아니라면 계속하지 마세요.",
+    auth: "서버가 로그인을 거부했습니다.",
+    network: "서버에 닿지 않습니다. 주소와 네트워크, VPN을 확인하세요.",
+    system: "지원하지 않는 서버입니다. x86-64나 ARM64 Linux여야 합니다.",
+    foreign: "다른 도구가 이 서버에 자기 wl-paste를 설치해 두었습니다.",
+    input: "주소를 이해하지 못했습니다.",
+    old: "서버에 있는 wirepaste가 예전 버전입니다.",
+    deleted: "서버에서 wirepaste가 지워져 있어 그대로 두었습니다.",
+    local: "이 컴퓨터에서 문제가 생겼습니다.",
+    remote: "서버에서 오류가 났습니다.",
+    gone: "wirepaste가 실행 중이 아니거나 이 창이 만료되었습니다. wirepaste를 다시 실행하세요.",
+    nossh: { windows: "ssh가 없습니다. Windows 설정의 선택적 기능에서 OpenSSH 클라이언트를 추가하세요.", linux: "ssh가 없습니다. openssh-client 패키지를 설치하세요.", darwin: "ssh가 없습니다." },
+  },
+  warnings: {
+    relogin: "마지막으로 새 SSH 접속이나 새 tmux 창에서 Claude Code를 다시 시작하세요. ~/.local/bin이 방금 만들어져서, 이미 열려 있는 셸은 아직 모릅니다.",
+    docker: "이 서버의 Docker가 컨테이너 목록을 보여 주지 않습니다. Claude Code를 컨테이너에서 쓴다면 Docker 권한을 받은 뒤 다시 연결하세요.",
+    path: d => `서버의 PATH에 ${d}가 없습니다. 셸 시작 파일에 export PATH="${d}:$PATH"를 추가하고 Claude Code를 다시 시작하세요.`,
+    shadowed: p => `다른 wl-paste가 먼저 실행됩니다: ${p}. 서버의 PATH 맨 앞에 ~/.local/bin을 두세요.`,
+    noclaude: "이 사용자에게서 Claude Code를 찾지 못했습니다. 다른 사용자나 컨테이너에서 쓴다면 그쪽으로 연결하세요.",
+    altv: "Claude Code가 이미 Alt+V를 다른 기능에 쓰고 있어 그대로 두었습니다. 터미널이 넘겨준다면 Ctrl+V로 붙여넣으세요.",
+    keybindings: "Claude Code의 keybindings.json을 읽지 못해 Alt+V를 추가하지 않았습니다.",
+  },
+};
+const korean = navigator.language.startsWith("ko"), T = korean ? ko : en;
+document.documentElement.lang = korean ? "ko" : "en";
+
+const given = "{{TOKEN}}";
+if (given) { sessionStorage.token = given; history.replaceState(null, "", "/"); }
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(c => c != null && c !== ""));
+  return node;
+};
+const button = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
+const note = (...c) => el("div", { className: "note" }, ...c);
+const say = (...c) => $("result").replaceChildren(...c);
+const detail = e => e.detail ? el("pre", { className: "mono", textContent: e.detail }) : null;
+
+$("host-label").textContent = T.server; $("go").textContent = T.connect; $("host-hint").textContent = T.hint;
+
+async function api(action, body = {}) {
+  let res;
+  try {
+    res = await fetch("/api/" + action, { method: "POST", headers: { "X-Token": sessionStorage.token || "" }, body: JSON.stringify(body) });
+  } catch { throw { code: "gone" }; }
+  if (res.status === 403) throw { code: "gone" };
+  const data = await res.json();
+  if (!res.ok) throw data;
+  return data;
+}
+
+function advice(e) {
+  const a = T.advice[e.code] || T.advice.remote;
+  return typeof a === "string" ? a : a[state.os] || "";
+}
+function warningText(w) {
+  const cut = w.indexOf(" "), kind = cut < 0 ? w : w.slice(0, cut), text = T.warnings[kind];
+  return typeof text === "function" ? text(w.slice(cut + 1)) : text || w;
+}
+
+let state = { targets: [], hosts: [], os: "" }, shown = "", adding = false, ended = false;
+const tests = {}; // result of the last test, by connection
+
+function cable() {
+  const box = el("span");
+  box.innerHTML = '<svg class="cable" viewBox="0 0 100 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 4C22 74 78 74 100 4"/></svg>';
+  return box.firstChild;
+}
+
+function card(t) {
+  const name = t.container || t.server;
+  const time = t.last && new Date(t.last).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const parts = [
+    el("div", { className: "run" },
+      el("div", { className: "jack", textContent: T.here }), cable(),
+      el("div", { className: "jack mono" }, name, el("small", { textContent: t.container ? t.server : T.onServer }))),
+    el("div", { className: "status" },
+      el("div", {}, el("b", { textContent: T.states[t.state] }), " ", el("span", { textContent: t.sent ? T.sent(t.sent, time) : "" })),
+      el("div", { className: "actions" },
+        t.state === "connected" ? button(T.test, () => test(t), "text") : null,
+        button(T.disconnect, e => removeLink(t, name, e.target), "text"))),
+  ];
+  if (t.state !== "connected" && t.error && (t.error.detail || t.state === "error")) {
+    const foreign = t.error.code === "foreign", deleted = t.error.code === "deleted";
+    parts.push(note(advice(t.error) + (foreign ? " " + T.replaceHint : deleted ? "" : " " + T.retrying), detail(t.error),
+      foreign ? button(T.replace, () => act(() => api("add", { target: t.target, replace: true })))
+        : deleted ? button(T.reinstall, () => act(() => api("add", { target: t.target })))
+        : button(T.tryNow, () => act(() => api("retry", { id: t.id })))));
+  }
+  if (t.state === "connected") {
+    for (const w of t.warnings || []) parts.push(note(warningText(w)));
+    if (t.peers) parts.push(note(T.peers, el("br"), button(T.prefer, () => act(() => api("retry", { id: t.id })))));
+    if (tests[t.id]) parts.push(tests[t.id]);
+  }
+  return el("article", { className: "panel link " + t.state }, ...parts);
+}
+
+function draw() {
+  const any = state.targets.length > 0, live = state.targets.some(t => t.state === "connected");
+  $("title").textContent = !any ? T.empty : live ? T.live(state.pasteKey) : T.waiting;
+  $("lead").textContent = any ? T.lead : T.emptyLead;
+  $("problem").hidden = !state.missing && !state.problem;
+  $("problem").replaceChildren(state.missing ? T.missing(state.missing) : T.problem, state.missing ? "" : detail({ detail: state.problem }) || "");
+  $("links").replaceChildren(...state.targets.map(card));
+  $("add").hidden = any && !adding;
+  $("hosts").replaceChildren(...state.hosts.map(h => el("option", { value: h })));
+  $("footer").replaceChildren(...[
+    any && !adding ? button(T.add, () => { adding = true; say(); draw(); $("host").focus(); }, "text") : null,
+    any && adding ? button(T.cancel, () => { adding = false; draw(); }, "text") : null,
+    button(T.quit, quit, "text"), button(T.uninstall, uninstall, "text"),
+  ].filter(Boolean));
+}
+
+async function refresh() {
+  if (ended) return;
+  try {
+    const next = await api("state"), now = JSON.stringify(next);
+    if (ended) return;
+    state = next;
+    if (now !== shown) { shown = now; draw(); }
+  } catch (e) { finish(advice(e)); }
+}
+const redraw = () => { shown = ""; return refresh(); };
+async function act(work) {
+  try { await work(); } catch (e) { alert(advice(e) + (e.detail ? "\n\n" + e.detail : "")); }
+  redraw();
+}
+function finish(title, lead = "", ...more) {
+  ended = true;
+  $("title").textContent = title; $("lead").textContent = lead;
+  for (const id of ["links", "add", "footer"]) $(id).hidden = true;
+  $("problem").hidden = !more.length; $("problem").replaceChildren(...more);
+}
+
+// ---- adding a server ----
+
+async function busy(text, work) {
+  say(el("p", { className: "hint", textContent: text }));
+  const controls = [...$("add").querySelectorAll("button, input")];
+  for (const c of controls) c.disabled = true;
+  try { await work(); } catch (e) { failed(e); }
+  finally { for (const c of controls) c.disabled = false; }
+}
+
+let address = "";
+$("server").onsubmit = e => { e.preventDefault(); address = $("host").value.trim(); probe(); };
+$("host").oninput = () => say(); // an answer about one server must not be used for another
+
+const probe = (trust = "", user = "") => busy(T.loggingIn, async () => {
+  const r = await api("probe", { address, trust, user });
+  if (!r.containers.length) return install(r.target, false, r.refused);
+  const inside = el("input", { id: "user", className: "mono", autocapitalize: "off", spellcheck: false, value: user });
+  const choice = (name, about, target) => el("button", { type: "button", onclick: () => busy(T.installing, () => install(target())) },
+    el("span", { className: "mono", textContent: name }), el("small", { textContent: about }));
+  say(el("section", {}, el("h2", { textContent: T.where }), el("div", { className: "choices" },
+    choice(T.direct, T.directNote, () => ({ ...r.target, user: "" })),
+    ...r.containers.map(c => choice(c.name, c.image, () => ({ ...r.target, engine: r.engine, container: c.name, user: inside.value.trim() })))),
+    el("div", { className: "field" }, el("label", { htmlFor: "user", textContent: T.user }), inside)));
+});
+
+async function install(target, replace = false, refused = false) {
+  say(el("p", { className: "hint", textContent: T.installing }));
+  try { await api("add", { target, replace, refused }); } catch (e) {
+    if (e.code !== "foreign") throw e;
+    return say(note(advice(e) + " " + T.replaceHint, detail(e), button(T.replace, () => busy(T.installing, () => install(target, true, refused)))));
+  }
+  adding = false; $("host").value = ""; say();
+  await redraw();
+}
+
+function failed(e) {
+  if (e.code === "hostkey" && e.fingerprint) {
+    say(note(advice(e), el("p", {}, T.fingerprint + " ", el("code", { textContent: e.fingerprint })),
+      el("p", { className: "hint", textContent: T.trustHint }), button(T.trust, () => probe(e.fingerprint))));
+  } else if (e.code === "hostkey") {
+    say(note(T.jumpKey, detail(e)));
+  } else if (e.code === "auth" && (e.password || e.lockedKey)) {
+    const label = !e.lockedKey ? T.password : e.password ? T.either(e.lockedKey) : T.passphrase(e.lockedKey);
+    const secret = el("input", { type: "password", id: "secret", autocomplete: "off", required: true });
+    const form = el("form", {}, el("label", { htmlFor: "secret", textContent: `${label} (${address})` }),
+      el("div", { className: "row" }, secret, el("button", { textContent: T.login })),
+      el("p", { className: "hint", textContent: T.once }));
+    form.onsubmit = ev => {
+      ev.preventDefault();
+      busy(T.registering, async () => { await api("login", { address, secret: secret.value }); setTimeout(probe); });
+    };
+    say(note(advice(e), form), ...byHand(e));
+    secret.focus();
+  } else {
+    say(note(e.jump ? T.jumpHost : e.code === "auth" ? T.keysOnly : advice(e), detail(e)), ...byHand(e));
+  }
+}
+
+// The way in without giving a password to this window.
+const byHand = e => e.line ? [note(T.orLine, el("pre", { className: "mono", textContent: e.line }), button(T.copy, () => navigator.clipboard.writeText(e.line), "plain"))] : [];
+
+// ---- existing connections ----
+
+async function test(t) {
+  tests[t.id] = el("p", { className: "hint", textContent: T.testing });
+  redraw();
+  try {
+    const r = await api("check", { id: t.id });
+    const good = r.ours && (r.state === "image" || r.state === "none");
+    tests[t.id] = el("div", { className: "note" + (good ? " good" : ""), textContent: !r.ours ? T.notOurs(r.path)
+      : r.state === "image" ? T.works(r.size < 1e6 ? Math.ceil(r.size / 1e3) + " KB" : (r.size / 1e6).toFixed(1) + " MB") : r.state === "none" ? T.worksEmpty : r.state });
+  } catch (e) { tests[t.id] = note(advice(e), detail(e)); }
+  redraw();
+}
+const leftovers = list => el("ul", {}, ...list.map(x => el("li", {}, el("b", { textContent: x.server }), ": ",
+  el("code", { textContent: [x.file && "rm " + x.file, x.key && T.leftKey].filter(Boolean).join(", ") }))));
+
+async function removeLink(t, name, off) {
+  if (!confirm(T.confirmOff(name))) return;
+  off.disabled = true;
+  await act(async () => {
+    const { left } = await api("remove", { id: t.id });
+    if (left.length) alert(T.left + "\n" + left.map(x => [x.server, x.file, x.key && T.leftKey].filter(Boolean).join("\n  ")).join("\n"));
+  });
+}
+async function quit() {
+  if (!confirm(T.confirmQuit)) return;
+  ended = true;
+  await api("quit").catch(() => {});
+  finish(T.quitDone, T.quitLead);
+}
+async function uninstall() {
+  if (!confirm(T.confirmUninstall)) return;
+  finish(T.removing);
+  try {
+    const { left } = await api("uninstall");
+    if (left.length) finish(T.removed, "", T.left, leftovers(left)); else finish(T.removed, T.removedLead);
+  } catch (e) { finish(advice(e)); }
+}
+
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>
