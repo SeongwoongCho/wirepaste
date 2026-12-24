@@ -117,7 +117,7 @@ const en = {
   user: "User inside the container (only if it is not the default one)",
   fingerprint: "Its key:", trustHint: "Continue if this is your server. ssh remembers it, so you are asked only once.", trust: "Trust this server",
   jumpKey: "ssh does not know a server on the way to it. Connect once in a terminal, then try again here.",
-  password: "SSH password", passphrase: k => `Passphrase of ${k}`, either: k => `SSH password, or the passphrase of ${k}`,
+  password: "SSH password", passphrase: k => `Passphrase of ${k}`,
   login: "Log in", copy: "Copy",
   once: "Used once and never stored. wirepaste makes a key of its own, ~/.ssh/wirepaste_ed25519, and adds it to your account on the server.",
   orLine: "Or let it in yourself: run this line in a terminal on the server, then press Connect again.",
@@ -179,7 +179,7 @@ const ko = {
   user: "컨테이너 안의 사용자 (기본 사용자가 아닐 때만)",
   fingerprint: "서버의 키:", trustHint: "내 서버가 맞으면 계속하세요. ssh가 기억하므로 다시 묻지 않습니다.", trust: "이 서버를 신뢰",
   jumpKey: "이 서버로 가는 길에 있는 다른 서버를 ssh가 아직 모릅니다. 터미널에서 한 번 접속한 뒤 다시 시도하세요.",
-  password: "SSH 비밀번호", passphrase: k => `${k}의 암호`, either: k => `SSH 비밀번호 또는 ${k}의 암호`,
+  password: "SSH 비밀번호", passphrase: k => `${k}의 암호`,
   login: "로그인", copy: "복사",
   once: "한 번만 쓰고 저장하지 않습니다. 대신 전용 키 ~/.ssh/wirepaste_ed25519를 만들어 서버 계정에 추가합니다.",
   orLine: "또는 직접 허용할 수도 있습니다. 서버의 터미널에서 이 줄을 실행한 뒤 연결을 다시 누르세요.",
@@ -375,17 +375,19 @@ function failed(e) {
   } else if (e.code === "hostkey") {
     say(note(T.jumpKey, detail(e)));
   } else if (e.code === "auth" && (e.password || e.lockedKey)) {
-    const label = !e.lockedKey ? T.password : e.password ? T.either(e.lockedKey) : T.passphrase(e.lockedKey);
-    const secret = el("input", { type: "password", id: "secret", autocomplete: "off", required: true });
-    const form = el("form", {}, el("label", { htmlFor: "secret", textContent: `${label} (${address})` }),
-      el("div", { className: "row" }, secret, el("button", { textContent: T.login })),
-      el("p", { className: "hint", textContent: T.once }));
-    form.onsubmit = ev => {
-      ev.preventDefault();
-      busy(T.registering, async () => { await api("login", { address, secret: secret.value }); setTimeout(probe); });
+    const ask = (label, unlock) => {
+      const secret = el("input", { type: "password", id: unlock ? "passphrase" : "password", autocomplete: "off", required: true });
+      const form = el("form", {}, el("label", { htmlFor: secret.id, textContent: label }),
+        el("div", { className: "row" }, secret, el("button", { textContent: T.login })));
+      form.onsubmit = ev => {
+        ev.preventDefault();
+        busy(T.registering, async () => { await api("login", { address, secret: secret.value, unlock }); setTimeout(probe); });
+      };
+      return form;
     };
-    say(note(advice(e), form), ...byHand(e));
-    secret.focus();
+    say(note(advice(e), e.lockedKey ? ask(T.passphrase(e.lockedKey), true) : "", e.password ? ask(`${T.password} (${address})`, false) : "",
+      el("p", { className: "hint", textContent: T.once })), ...byHand(e));
+    $("result").querySelector("input").focus();
   } else {
     say(note(e.jump ? T.jumpHost : e.code === "auth" ? T.keysOnly : advice(e), detail(e)), ...byHand(e));
   }

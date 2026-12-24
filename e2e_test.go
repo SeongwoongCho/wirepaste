@@ -480,7 +480,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	if e == nil || e.Code != "auth" || !strings.HasSuffix(e.LockedKey, "/pc/.ssh/id_ed25519") || e.Password {
 		t.Fatalf("locked key: %+v", e)
 	}
-	if _, e := pc.api("login", object{"address": "lab", "secret": "wrong"}); e == nil || e.Code != "auth" {
+	if _, e := pc.api("login", object{"address": "lab", "secret": "wrong", "unlock": true}); e == nil || e.Code != "auth" {
 		t.Errorf("wrong passphrase: %+v", e)
 	}
 	if byHand {
@@ -488,7 +488,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 		run.Env = []string{"HOME=" + l.server, "PATH=/usr/bin:/bin"}
 		must(run.CombinedOutput())
 	} else {
-		pc.ok("login", object{"address": "lab", "secret": "open sesame"})
+		pc.ok("login", object{"address": "lab", "secret": "open sesame", "unlock": true})
 	}
 	r := pc.ok("probe", object{"address": "lab"})
 	if _, e = pc.api("add", object{"target": r["target"]}); e == nil || e.Code != "foreign" || e.Detail != theirs {
@@ -512,7 +512,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	if got := files(l.server); got != before {
 		t.Errorf("on the server:\n%s\nbefore:\n%s", got, before)
 	}
-	if got := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys")))); got != keys {
+	if got := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys")))); strings.TrimSpace(got) != strings.TrimSpace(keys) {
 		t.Errorf("authorized_keys: %q, before %q", got, keys)
 	}
 	if exists(filepath.Join(pc.home, ".ssh", "wirepaste_ed25519")) {

@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -58,9 +60,9 @@ func TestParseAddress(t *testing.T) {
 }
 
 func TestAskpass(t *testing.T) {
-	ask := func(prompt, names string) string {
+	ask := func(prompt, names, key string) string {
 		answer, ok := askpass(prompt, func(k string) string {
-			return map[string]string{"WIREPASTE_SECRET": "s3cret", "WIREPASTE_FOR": names}[k]
+			return map[string]string{"WIREPASTE_SECRET": "s3cret", "WIREPASTE_FOR": names, "WIREPASTE_KEY": key}[k]
 		})
 		if !ok && answer != "" {
 			t.Error("refused, but answered:", prompt)
@@ -85,12 +87,36 @@ func TestAskpass(t *testing.T) {
 		{"Are you sure you want to continue connecting (yes/no/[fingerprint])? ", me, false},
 		{"Verification code: ", me, false},
 		{"(me@server) Verification code: ", me, false},
-		{"Enter passphrase for key '/home/me/.ssh/id_ed25519': ", me, true},
+		{"Enter passphrase for key '/home/me/.ssh/id_ed25519': ", me, false}, // this is a password
 		{"Enter new password: ", me, false},
 	} {
-		if got := ask(c.prompt, c.names) == "s3cret"; got != c.want {
+		if got := ask(c.prompt, c.names, "") == "s3cret"; got != c.want {
 			t.Errorf("%q: answered %v, want %v", c.prompt, got, c.want)
 		}
+	}
+}
+
+func TestAskpassWithPassphrase(t *testing.T) {
+	for prompt, want := range map[string]bool{
+		"Enter passphrase for key '/home/me/.ssh/id_ed25519': ": true,
+		"Enter passphrase for key '/home/me/.ssh/other': ":      false,
+		"me@server's password: ":                                false, // the server must not see a passphrase
+		"(me@server) Password: ":                                false,
+		"Password: ":                                            false,
+	} {
+		_, ok := askpass(prompt, func(k string) string {
+			return map[string]string{"WIREPASTE_SECRET": "s3cret", "WIREPASTE_FOR": "me@server", "WIREPASTE_KEY": "/home/me/.ssh/id_ed25519"}[k]
+		})
+		if ok != want {
+			t.Errorf("%q: answered %v, want %v", prompt, ok, want)
+		}
+	}
+}
+
+func TestCappedOutput(t *testing.T) {
+	c := &capped{}
+	if n, err := io.Copy(c, bytes.NewReader(make([]byte, 3<<20))); n != 3<<20 || err != nil || len(c.String()) != 1<<20 {
+		t.Error(n, err, len(c.String()))
 	}
 }
 
@@ -174,6 +200,15 @@ func TestScriptsInEveryShell(t *testing.T) {
 		t.Run(shell, func(t *testing.T) {
 			home := t.TempDir()
 			file := filepath.Join(home, ".ssh", "authorized_keys")
+			runLine := func(line string) error {
+				args := []string{"-c", line}
+				if shell == "busybox" {
+					args = append([]string{"sh"}, args...)
+				}
+				cmd := exec.Command(path, args...)
+				cmd.Env = append(os.Environ(), "HOME="+home)
+				return cmd.Run()
+			}
 			run := func(script, stdin string) error {
 				args := []string{"-c", sh(script)}
 				if shell == "busybox" {
@@ -222,6 +257,16 @@ func TestScriptsInEveryShell(t *testing.T) {
 			}
 			if left, _ := filepath.Glob(file + ".*"); len(left) != 0 {
 				t.Error("left behind:", left)
+			}
+			// The key ended up in the comment of another one: say so, but do not delete that other key.
+			glued := "ssh-rsa OTHER1 arestrict " + keyLine + " wirepaste\nrestrict " + keyLine + " wirepaste\n"
+			os.WriteFile(file, []byte(glued), 0o600)
+			if err := run(dropKeyScript, keyLine); err == nil || !strings.HasPrefix(read(), "ssh-rsa OTHER1 ") {
+				t.Errorf("glued key: %v %q", err, read())
+			}
+			os.WriteFile(file, []byte("ssh-rsa OTHER1 a"), 0o600)
+			if err := runLine(fmt.Sprintf(lineByHand, keyLine)); err != nil || read() != "ssh-rsa OTHER1 a\nrestrict "+keyLine+" wirepaste\n" {
+				t.Errorf("line by hand: %v %q", err, read())
 			}
 			// Without grep nothing may change, and the script has to say that it failed.
 			before := "ssh-rsa OTHER1 a\nrestrict " + keyLine + " wirepaste\n"

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -33,7 +34,10 @@ type app struct {
 	addr  string
 	token string
 
+	work sync.Mutex // held while something changes on a server, so that Uninstall finds everything
+
 	mu       sync.Mutex
+	gone     bool // uninstalled: nothing may be written any more
 	computer string
 	links    []*Link
 	keyHosts []Target
@@ -155,6 +159,9 @@ func (a *app) redeem(code string, r *http.Request) string {
 func (a *app) save() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.gone {
+		return
+	}
 	c := config{Computer: a.computer, Targets: []Target{}, KeyHosts: a.keyHosts}
 	for _, l := range a.links {
 		c.Targets = append(c.Targets, l.get())
@@ -219,7 +226,8 @@ type request struct {
 	User    string `json:"user"`    // probe: user inside a container
 	Trust   string `json:"trust"`   // probe: the fingerprint the user approved
 	Target  Target `json:"target"`  // add: what probe returned
-	Secret  string `json:"secret"`  // login: password or passphrase
+	Secret  string `json:"secret"`  // login: password, or the passphrase of the user's key
+	Unlock  bool   `json:"unlock"`  // login: Secret is the passphrase
 	Replace bool   `json:"replace"` // add: move another tool's wl-paste aside
 	Refused bool   `json:"refused"` // add: probe found that docker does not talk to this user
 	ID      string `json:"id"`      // check, retry, remove
@@ -230,6 +238,17 @@ type object = map[string]any
 func (a *app) do(action string, req request) (any, error) {
 	ctx := context.Background()
 	t := req.Target
+	switch action {
+	case "login", "add", "remove", "uninstall":
+		a.work.Lock()
+		defer a.work.Unlock()
+		a.mu.Lock()
+		gone := a.gone
+		a.mu.Unlock()
+		if gone {
+			return nil, &sshError{Code: "gone"}
+		}
+	}
 	switch action {
 	case "state":
 		return a.state(), nil
@@ -246,7 +265,7 @@ func (a *app) do(action string, req request) (any, error) {
 		if problem != "" {
 			return nil, &sshError{Code: "input", Detail: problem}
 		}
-		return object{}, t.login(ctx, req.Secret, func() { a.rememberKey(t) })
+		return object{}, t.login(ctx, req.Secret, req.Unlock, func() { a.rememberKey(t) })
 	case "add":
 		if !t.valid() {
 			return nil, &sshError{Code: "input", Detail: t.Host}
@@ -346,7 +365,7 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 				a.mu.Lock()
 				a.offered = append(a.offered, t)
 				a.mu.Unlock()
-				e.Line = "mkdir -p -m 700 ~/.ssh && echo 'restrict " + key + " wirepaste' >> ~/.ssh/authorized_keys"
+				e.Line = fmt.Sprintf(lineByHand, key)
 			}
 		}
 		return nil, e
@@ -492,6 +511,7 @@ func (a *app) dropKey(ctx context.Context, t Target) (clean bool) {
 
 func (a *app) quit() {
 	time.Sleep(300 * time.Millisecond) // let the answer out
+	a.work.Lock()                      // an installation that has begun comes to its end
 	a.mu.Lock()
 	links := append([]*Link{}, a.links...)
 	a.mu.Unlock()
@@ -527,6 +547,9 @@ func (a *app) uninstall(ctx context.Context) []leftover {
 			}
 		}
 	}
+	a.mu.Lock()
+	a.gone = true
+	a.mu.Unlock()
 	os.Remove(ownKey())
 	os.Remove(ownKey() + ".pub")
 	removeAutostart()

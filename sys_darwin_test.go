@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,17 +29,22 @@ func TestRealClipboard(t *testing.T) {
 	if out, err := exec.Command("sips", "-s", "format", "tiff", file, "--out", tiff).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	for name, line := range map[string]string{
+	copies := map[string]string{
 		"png":  `set the clipboard to (read (POSIX file "` + file + `") as «class PNGf»)`,
 		"tiff": `set the clipboard to (read (POSIX file "` + tiff + `") as TIFF picture)`,
 		"file": `set the clipboard to (POSIX file "` + file + `")`,
-	} {
+	}
+	// What was in the clipboard before must not matter.
+	for _, name := range strings.Fields("file png tiff file tiff png file file png png tiff tiff file") {
+		line := copies[name]
 		script(t, line)
 		begin := time.Now()
 		mime, err := clipboardType()
 		t.Logf("%s: asked for the types in %v", name, time.Since(begin))
 		if mime != "image/png" || err != nil {
-			t.Errorf("%s: %q %v", name, mime, err)
+			info, _ := osascript(30*time.Second, "clipboard info")
+			path, e := osascript(30*time.Second, "POSIX path of (the clipboard as «class furl»)")
+			t.Errorf("%s: %q %v; the clipboard holds %s; path %q %v", name, mime, err, info, path, e)
 		}
 		got, err := clipboardImage()
 		if err != nil {

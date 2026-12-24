@@ -223,14 +223,16 @@ func (t Target) run(ctx context.Context, remote string, c call) (string, error) 
 }
 
 // capped keeps the first megabyte. A server must not be able to fill the memory of this computer.
-type capped struct{ bytes.Buffer }
+type capped struct{ data []byte }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if room := 1<<20 - c.Len(); room > 0 {
-		c.Buffer.Write(p[:min(room, len(p))])
+	if room := 1<<20 - len(c.data); room > 0 {
+		c.data = append(c.data, p[:min(room, len(p))]...)
 	}
 	return len(p), nil
 }
+
+func (c *capped) String() string { return string(c.data) }
 
 func explain(ctx context.Context, err error, stderr string) *sshError {
 	stderr = strings.TrimSpace(stderr)

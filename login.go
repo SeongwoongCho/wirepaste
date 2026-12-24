@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -135,11 +134,16 @@ const (
 	addKeyScript = `umask 077; k=$(cat); d="${HOME:?}/.ssh"; f="$d/authorized_keys"; [ -n "$k" ] || exit 1; mkdir -p "$d" && touch "$f" || exit 1; ` +
 		`grep -qF "$k" "$f" && exit 0; { [ -z "$(tail -c 1 "$f")" ] || echo; echo "restrict $k wirepaste"; } >> "$f"; grep -qF "$k" "$f"`
 
-	// Works on a copy, so that a full disk or a missing tool can never damage the file that lets people log in.
+	// Works on a copy, so that a full disk or a missing tool can never damage the file that lets people log in. It only
+	// takes out lines that start with our key, and reports a failure if the key is still somewhere after that.
 	dropKeyScript = `umask 077; k=$(cat); f=$(readlink -f "${HOME:?}/.ssh/authorized_keys"); [ -n "$k" ] && [ -f "$f" ] || exit 1; ` +
-		`grep -qF "$k" "$f"; case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac; ` +
-		`n=$(mktemp "$f.XXXXXX") && cp -p "$f" "$n" || exit 1; grep -vF "$k" "$f" > "$n"; ` +
-		`if [ $? -le 1 ] && ! grep -qF "$k" "$n"; then mv -f "$n" "$f"; else rm -f "$n"; exit 1; fi; ! grep -qF "$k" "$f"`
+		`grep -qF "$k" "$f"; case $? in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac; s=$(cksum < "$f"); ` +
+		`n=$(mktemp "$f.XXXXXX") && cp -p "$f" "$n" || exit 1; grep -v "^restrict $k" "$f" > "$n"; ` +
+		`if [ $? -le 1 ] && [ "$s" = "$(cksum < "$f")" ]; then mv -f "$n" "$f"; else rm -f "$n"; exit 1; fi; ! grep -qF "$k" "$f"`
+
+	// For people who would rather not type a password into the window. It starts with a line break, because the last
+	// line of the file may not have one.
+	lineByHand = `mkdir -p -m 700 ~/.ssh && printf '\n%%s\n' 'restrict %s wirepaste' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
 )
 
 // publicKey returns the type and the key, without the comment that people may edit on the server.
@@ -169,10 +173,10 @@ func makeOwnKey() (public string, err error) {
 	return publicKey()
 }
 
-// login uses the password or passphrase once, to register a key made for this app. ssh asks for it through
-// SSH_ASKPASS, which is this same program (see askpass). It is never stored.
+// login uses the password, or the passphrase of the user's key, once to register a key made for this app. ssh asks for
+// it through SSH_ASKPASS, which is this same program (see askpass). It is never stored.
 // Once registered has been called, the server may hold the key, whatever happens next.
-func (t *Target) login(ctx context.Context, secret string, registered func()) error {
+func (t *Target) login(ctx context.Context, secret string, passphrase bool, registered func()) error {
 	key, err := makeOwnKey()
 	if err != nil {
 		return err
@@ -198,9 +202,11 @@ func (t *Target) login(ctx context.Context, secret string, registered func()) er
 	if os.Getenv("DISPLAY") == "" {
 		env = append(env, "DISPLAY=:0") // ssh before 8.4 only uses askpass with a DISPLAY
 	}
-	opts := []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PreferredAuthentications=publickey,password,keyboard-interactive"}
-	if t.lockedKey(v) == "" {
-		opts = append(opts, "PubkeyAuthentication=no") // those keys were refused already
+	// One or the other: the server must never see a passphrase.
+	opts := []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PubkeyAuthentication=no", "PreferredAuthentications=password,keyboard-interactive"}
+	if passphrase {
+		env = append(env, "WIREPASTE_KEY="+t.lockedKey(v))
+		opts = []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no", "PreferredAuthentications=publickey"}
 	}
 	plain := *t
 	plain.OwnKey = false
@@ -222,13 +228,13 @@ func (t *Target) login(ctx context.Context, secret string, registered func()) er
 	return nil
 }
 
-// askpass decides whether a question from ssh gets the secret: only the passphrase of a key, which stays on this
-// computer, or the password for exactly the server that the user is looking at.
+// askpass decides whether a question from ssh gets the secret. A passphrase only answers for its own key, and that
+// stays on this computer. A password only goes to the server that the user is looking at.
 func askpass(prompt string, env func(string) string) (answer string, ok bool) {
 	secret := env("WIREPASTE_SECRET")
 	p := strings.ToLower(strings.TrimSpace(prompt))
-	if strings.HasPrefix(p, "enter passphrase for ") {
-		return secret, true // stays on this computer
+	if key := env("WIREPASTE_KEY"); key != "" {
+		return answerIf(strings.HasPrefix(p, "enter passphrase for ") && strings.Contains(p, strings.ToLower(filepath.Base(key))+"'"), secret)
 	}
 	for _, word := range []string{"yes/no", "passphrase", "code", "token", "otp", "one-time", "new password"} {
 		if strings.Contains(p, word) {
@@ -252,12 +258,19 @@ func askpass(prompt string, env func(string) string) (answer string, ok bool) {
 	return secret, true // "Password: ", from versions of ssh that do not say whose; there is no server in between
 }
 
+func answerIf(ok bool, secret string) (string, bool) {
+	if !ok {
+		return "", false
+	}
+	return secret, true
+}
+
 // dropKey removes this app's key from the server.
 func (t Target) dropKey(ctx context.Context) error {
 	key, err := publicKey()
 	if err != nil {
 		return err
 	}
-	_, err = t.run(ctx, sh(dropKeyScript), call{stdin: bytes.NewReader([]byte(key)), limit: 40 * time.Second})
+	_, err = t.run(ctx, sh(dropKeyScript), call{stdin: strings.NewReader(key), limit: 40 * time.Second})
 	return err
 }
