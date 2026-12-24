@@ -89,7 +89,13 @@ SetEnv HOME=%s SHELL=/bin/bash
 `, l.port, hostKey, l.server, l.server), 0o600)
 	l.write(filepath.Join(l.server, ".profile"), "PATH=\"$HOME/.local/bin:$PATH\"\necho Welcome to the lab server\n", 0o600)
 	l.startSSHD()
-	t.Cleanup(func() { l.sshd.Process.Kill(); l.sshd.Wait() })
+	t.Cleanup(func() {
+		l.sshd.Process.Kill()
+		l.sshd.Wait()
+		if data, _ := os.ReadFile(filepath.Join(l.dir, "sshd", "log")); t.Failed() {
+			t.Logf("sshd:\n%s", data)
+		}
+	})
 	return l
 }
 

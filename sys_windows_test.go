@@ -90,7 +90,7 @@ func TestAutostartAndShortcut(t *testing.T) {
 	if got := powershell(t, read); got != "" {
 		t.Errorf("still starts at login: %q", got)
 	}
-	self, _ := os.Executable()
+	self := filepath.Join(os.Getenv("SystemRoot"), "notepad.exe")
 	addShortcut(self)
 	defer os.Remove(startMenuLink())
 	if got := powershell(t, "(New-Object -ComObject WScript.Shell).CreateShortcut('"+startMenuLink()+"').TargetPath"); !strings.EqualFold(got, self) {

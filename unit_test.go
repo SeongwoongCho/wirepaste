@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -216,7 +217,7 @@ func TestScriptsInEveryShell(t *testing.T) {
 			if got := read(); got != "ssh-rsa OTHER1 a\nssh-rsa OTHER2 b\n" {
 				t.Errorf("after drop: %q", got)
 			}
-			if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
+			if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 && runtime.GOOS != "windows" {
 				t.Error("mode changed:", st.Mode())
 			}
 			if left, _ := filepath.Glob(file + ".*"); len(left) != 0 {

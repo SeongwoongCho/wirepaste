@@ -39,6 +39,7 @@ type app struct {
 	keyHosts []Target
 	codes    map[string]time.Time // one-time codes that let a browser window in
 	pending  map[string]string    // fingerprints on display, and the known_hosts lines they stand for
+	offered  []Target             // servers whose user has seen the line that lets this app in
 	problem  string               // the settings could not be saved
 }
 
@@ -321,7 +322,7 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 			return nil, err
 		}
 	}
-	engine, list, err := t.probe(ctx)
+	engine, list, err := t.probe(ctx, a.mayHaveKey(t))
 	var e *sshError
 	if errors.As(err, &e) {
 		switch e.Code {
@@ -342,6 +343,9 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 				e.LockedKey = t.lockedKey(v)
 			}
 			if key, err := makeOwnKey(); err == nil {
+				a.mu.Lock()
+				a.offered = append(a.offered, t)
+				a.mu.Unlock()
 				e.Line = "mkdir -p -m 700 ~/.ssh && echo 'restrict " + key + " wirepaste' >> ~/.ssh/authorized_keys"
 			}
 		}
@@ -351,6 +355,17 @@ func (a *app) probe(ctx context.Context, t Target, approved string) (any, error)
 		a.rememberKey(t)
 	}
 	return object{"target": t, "engine": engine, "containers": list, "refused": engine == "refused"}, nil
+}
+
+func (a *app) mayHaveKey(t Target) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, k := range append(append([]Target{}, a.keyHosts...), a.offered...) {
+		if k.sameServer(t) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *app) rememberKey(t Target) {

@@ -104,6 +104,9 @@ func classify(exit int, stderr string) *sshError {
 			e.Password = has("password") || has("keyboard-interactive") || has("Too many authentication failures")
 		default:
 			e.Code = "network"
+			if stderr == "" {
+				e.Detail = "The server closed the connection without a word. Some do that for a minute after failed logins."
+			}
 		}
 	}
 	return e
@@ -248,23 +251,23 @@ type container struct {
 	Image string `json:"image"`
 }
 
-// sudo is only tried where docker is there but refuses this user.
+// sudo is only tried where docker is there but refuses this user. podman is only asked where it has been used
+// before, because its first run fills the home folder.
 const listScript = morePath + `t=; command -v timeout >/dev/null 2>&1 && t="timeout 8"; e=; o=; ` +
-	`for c in docker podman; do [ -n "$o" ] || { o=$($t $c ps --format "{{.Names}}|{{.Image}}" 2>/dev/null) && e=$c; }; done; ` +
+	`for c in docker podman; do [ $c = podman ] && [ ! -d "$HOME/.local/share/containers" ] && [ ! -d /run/libpod ] && continue; [ -n "$o" ] || { o=$($t $c ps --format "{{.Names}}|{{.Image}}" 2>/dev/null) && e=$c; }; done; ` +
 	`if [ -z "$o" ] && $t docker ps 2>&1 | grep -qi "permission denied"; then e="sudo -n docker"; o=$($t $e ps --format "{{.Names}}|{{.Image}}" 2>/dev/null) || e=refused; fi; ` +
 	`echo; echo "` + wire.Mark + `$e"; echo "$o"`
 
-// probe logs in and lists the running containers. It may switch t.OwnKey on.
-func (t *Target) probe(ctx context.Context) (engine string, list []container, err error) {
+// probe logs in and lists the running containers. With own it tries this app's key first, and then the user's.
+// Nothing else is tried: servers with OpenSSH 9.8 or newer shut out an address for a while after a few refused logins.
+func (t *Target) probe(ctx context.Context, own bool) (engine string, list []container, err error) {
 	list = []container{}
+	t.OwnKey = own && exists(ownKey())
 	out, err := t.run(ctx, sh(listScript), call{})
 	var e *sshError
-	if errors.As(err, &e) && e.Code == "auth" && !t.OwnKey && exists(ownKey()) {
-		own := *t
-		own.OwnKey = true
-		if out2, err2 := own.run(ctx, sh(listScript), call{}); err2 == nil {
-			out, err, t.OwnKey = out2, nil, true
-		}
+	if t.OwnKey && errors.As(err, &e) && e.Code == "auth" {
+		t.OwnKey = false
+		out, err = t.run(ctx, sh(listScript), call{})
 	}
 	if err != nil {
 		return "", list, err
