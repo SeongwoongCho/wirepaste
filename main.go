@@ -112,7 +112,14 @@ func install(self, exe string) error {
 	if old, err := os.ReadFile(exe); err == nil && bytes.Equal(old, data) {
 		return nil
 	}
-	askRunning("quit")
+	if _, err := askRunning("quit"); err == nil { // it still answers for a moment, and must not open the window now
+		for i := 0; i < 100; i++ {
+			if _, err := askRunning("window"); err != nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	for i := 0; ; i++ { // Windows refuses until the old one has ended
 		if err = place(self, exe); err == nil {
 			break

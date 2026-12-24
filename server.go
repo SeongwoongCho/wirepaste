@@ -409,19 +409,19 @@ func (a *app) add(ctx context.Context, t Target, replace, refused bool) error {
 		warnings = append(warnings, "docker")
 	}
 	a.mu.Lock()
-	var old *Link
+	var old []*Link
 	kept := a.links[:0:0]
 	for _, l := range a.links {
 		if l.get().samePlace(t) {
-			old = l
+			old = append(old, l)
 			continue
 		}
 		kept = append(kept, l)
 	}
 	a.links = kept
 	a.mu.Unlock()
-	if old != nil {
-		old.stop()
+	for _, l := range old {
+		l.stop()
 	}
 	t.ID = random(4)
 	l := startLink(a.computer, t, warnings, a.save)

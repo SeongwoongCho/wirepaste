@@ -468,6 +468,52 @@ func TestE2ETwoClicks(t *testing.T) {
 	}
 }
 
+func TestE2EUpdate(t *testing.T) {
+	l := newLab(t)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	for _, v := range []string{"v0.1.0", "v0.2.0", "v0.1.5"} {
+		if out, err := exec.Command("go", "build", "-ldflags", "-X main.version="+v, "-o", l.exe, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%s", out)
+		}
+		pc.start()
+		time.Sleep(time.Second) // the older one may still be on its way out
+		want := v
+		if v == "v0.1.5" { // an old download must not replace a newer app
+			want = "v0.2.0"
+		}
+		if got := pc.ok("state", nil)["version"]; got != want {
+			t.Errorf("after starting %s: %v is running, want %s", v, got, want)
+		}
+	}
+}
+
+// Two windows add the same server at the same moment, while an image is on its way.
+func TestE2ETwoWindows(t *testing.T) {
+	l := newLab(t)
+	os.MkdirAll(filepath.Join(l.server, ".local", "bin"), 0o755)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	pc.start()
+	pc.connect()
+	pc.copy(20)
+	target := pc.link()["target"]
+	done := make(chan bool)
+	for i := 0; i < 4; i++ {
+		go func() { pc.api("add", object{"target": target}); done <- true }()
+		go func() { l.paste("127.0.0.2"); done <- true }()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+	if n := len(pc.ok("state", nil)["targets"].([]any)); n != 1 {
+		t.Error("connections:", n)
+	}
+	pc.ok("remove", object{"id": pc.link()["id"]})
+	time.Sleep(time.Second)
+	if got, _ := l.paste("127.0.0.2"); got != nil || len(l.agents()) != 0 {
+		t.Errorf("still sends images after the only connection was removed: %d bytes, %v", len(got), l.agents())
+	}
+}
+
 func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	l := newLab(t)
 	theirs := l.write(filepath.Join(l.server, ".local", "bin", "wl-paste"), "#!/bin/sh\necho another tool\n", 0o755)
