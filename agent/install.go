@@ -27,7 +27,7 @@ type installed struct {
 	Warnings []string `json:"warnings"`
 }
 
-func install(altV, replace, container bool) error {
+func install(altV, replace, container, anyway bool) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -97,7 +97,7 @@ func install(altV, replace, container bool) error {
 		res.Warnings = append(res.Warnings, "noclaude")
 	}
 	if codex {
-		if w := setUpCodex(env); w != "" {
+		if w := setUpCodex(env, container, anyway); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
 	}
@@ -261,15 +261,22 @@ func passwdShell() string {
 // edit changes a settings file through links, and with the rights it had before. change returns nil to leave it as it
 // is. The result is a warning, or "".
 func edit(file string, mode os.FileMode, failed string, change func([]byte) ([]byte, string)) string {
-	if real, err := filepath.EvalSymlinks(file); err == nil {
-		file = real
-	}
-	data, err := os.ReadFile(file)
-	if err != nil && !os.IsNotExist(err) {
-		return failed
-	}
-	if st, err := os.Stat(file); err == nil {
+	var data []byte
+	if _, err := os.Lstat(file); err == nil {
+		file, err = filepath.EvalSymlinks(file)
+		if err != nil {
+			return failed // a link to nothing
+		}
+		st, err := os.Stat(file)
+		if err != nil || !st.Mode().IsRegular() { // reading a pipe would take forever
+			return failed
+		}
 		mode = st.Mode().Perm()
+		if data, err = os.ReadFile(file); err != nil {
+			return failed
+		}
+	} else if !os.IsNotExist(err) {
+		return failed
 	}
 	changed, warning := change(data)
 	if changed == nil {

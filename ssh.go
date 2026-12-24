@@ -292,7 +292,7 @@ const uploadScript = `umask 077; d="${HOME:?}/.cache/wirepaste"; n="$d/upload.$$
 	`[ "$(wc -c < "$n")" -eq %d ] && chmod 700 "$n" && "$n" ` + wire.Flag + ` install %s; s=$?; rm -f "$n"; exit $s`
 
 // install puts our wl-paste next to Claude Code and records where it is.
-func (t *Target) install(ctx context.Context, replace bool) (warnings []string, err error) {
+func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []string, err error) {
 	out, err := t.run(ctx, t.remote("sh", "-c", `echo; echo "`+wire.Mark+`$(uname -sm)"`), call{})
 	if err != nil {
 		return nil, err
@@ -318,6 +318,9 @@ func (t *Target) install(ctx context.Context, replace bool) (warnings []string, 
 	var how []string
 	if pasteKey == "Alt+V" {
 		how = append(how, "altv")
+	}
+	if codex {
+		how = append(how, "codex")
 	}
 	if replace {
 		how = append(how, "replace")

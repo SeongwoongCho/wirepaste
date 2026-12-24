@@ -19,11 +19,21 @@ import (
 // This file is as much of a Wayland desktop as that takes: a clipboard with one image in it, and no screen.
 // See codex.go for how Codex learns about it, and https://wayland.app/protocols/ext-data-control-v1 for the messages.
 
-const waylandName = "wayland" // the socket, next to those of the connections, which take turns in serving it
+var runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
 
-func waylandPath() string { return filepath.Join(cacheDir(), waylandName) }
+// waylandPaths names the sockets. The second one is always there, but servers that share a home folder also share it,
+// and only one of them can serve it. So Codex is sent to the first one where the system has such a folder.
+func waylandPaths() []string {
+	shared := filepath.Join(cacheDir(), "wayland")
+	if st, err := os.Stat(runtimeDir); err == nil && st.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid()) && writable(runtimeDir) {
+		return []string{filepath.Join(runtimeDir, "wirepaste"), shared}
+	}
+	return []string{shared}
+}
 
+// wayland is one of these sockets. The connections of a server take turns in serving it.
 type wayland struct {
+	path string
 	l    net.Listener
 	file os.FileInfo
 }
@@ -31,23 +41,23 @@ type wayland struct {
 // keep serves the socket if no other connection does. A new connection takes over, so that a crashed one or another
 // server with the same home folder is never in the way for long.
 func (w *wayland) keep(takeOver bool) {
-	now, err := os.Lstat(waylandPath())
+	now, err := os.Lstat(w.path)
 	if w.l != nil {
 		if err == nil && os.SameFile(w.file, now) {
-			os.Chtimes(waylandPath(), time.Now(), time.Now())
+			os.Chtimes(w.path, time.Now(), time.Now())
 			return
 		}
 		w.l.Close()
 		w.l = nil
 	}
-	if !takeOver && err == nil && time.Since(now.ModTime()) < time.Minute {
+	if err == nil && (now.Mode()&os.ModeSocket == 0 || !takeOver && time.Since(now.ModTime()) < time.Minute) {
 		return
 	}
-	l, err := listen(waylandName, time.Now())
+	l, err := listen(w.path, time.Now())
 	if err != nil {
 		return
 	}
-	if w.file, err = os.Lstat(waylandPath()); err != nil {
+	if w.file, err = os.Lstat(w.path); err != nil {
 		l.Close()
 		return
 	}
@@ -64,8 +74,8 @@ func (w *wayland) keep(takeOver bool) {
 }
 
 func (w *wayland) stop() {
-	if now, err := os.Lstat(waylandPath()); w.l != nil && err == nil && os.SameFile(w.file, now) {
-		os.Remove(waylandPath())
+	if now, err := os.Lstat(w.path); w.l != nil && err == nil && os.SameFile(w.file, now) {
+		os.Remove(w.path)
 	}
 }
 
@@ -89,18 +99,19 @@ type client struct {
 	who   session
 	kinds map[uint32]string // what the ids stand for
 	fds   []int             // received, not used yet
+	link  string            // the connection that has offered its image
 }
 
 func serveWayland(conn *net.UnixConn, who session) {
-	c := &client{conn, who, map[uint32]string{1: "display"}, nil}
+	c := &client{conn, who, map[uint32]string{1: "display"}, nil, ""}
 	defer func() {
 		c.Close()
 		for _, fd := range c.fds {
 			syscall.Close(fd)
 		}
 	}()
-	// Whoever sits in front of the server, or came with "ssh -X", has a clipboard already. Codex tries that one when
-	// this one hangs up.
+	// Whoever sits in front of the server, or came with "ssh -X", has a clipboard already. When this one hangs up,
+	// Codex goes on to the X desktop, which Wayland desktops have as well.
 	if (c.who.get("DISPLAY") != "" || c.who.wayland()) && (c.who.from() == "" || !c.hasImage()) {
 		return
 	}
@@ -117,6 +128,9 @@ func serveWayland(conn *net.UnixConn, who session) {
 				fds, _ := syscall.ParseUnixRights(&m)
 				c.fds = append(c.fds, fds...)
 			}
+		}
+		if len(c.fds) > 9 { // one is normal
+			return
 		}
 		data = append(data, buf[:n]...)
 		for len(data) >= 8 { // the object, then the size and the kind of the request, then its arguments
@@ -137,7 +151,8 @@ func serveWayland(conn *net.UnixConn, who session) {
 }
 
 func (c *client) hasImage() bool {
-	payload, err := query("TYPES", "", c.who)
+	payload, link, err := query("TYPES", links("", c.who))
+	c.link = link
 	return err == nil && strings.HasPrefix(payload, "image/")
 }
 
@@ -198,25 +213,25 @@ func (c *client) handle(object, request uint32, args []byte) bool {
 		if len(c.fds) == 0 {
 			return false
 		}
-		go pour(c.fds[0], c.who) // Codex starts to read only after more answers from here
+		go pour(c.fds[0], c.link) // Codex starts to read only after more answers from here
 		c.fds = c.fds[1:]
 	case kind == "manager" && request == 2, kind == "device" && request == 1: // destroy
 		delete(c.kinds, object)
 		c.send(1, 1, object) // delete_id
 	case kind == "offer" && request == 1: // destroy
 		delete(c.kinds, object)
-	default: // Codex wants to copy a text. It has another way when this one fails.
+	default: // Codex wants to copy a text. It also sends that to the terminal, see sshLine.
 		return false
 	}
 	return true
 }
 
 // pour writes the image into the pipe that Codex reads from.
-func pour(fd int, who session) {
+func pour(fd int, link string) {
 	syscall.SetNonblock(fd, true) // for the time limit
 	pipe := os.NewFile(uintptr(fd), "pipe")
 	defer pipe.Close()
-	payload, err := query("PNG", "", who)
+	payload, _, err := query("PNG", []string{link})
 	if err != nil || payload == "none" {
 		return
 	}

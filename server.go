@@ -235,6 +235,7 @@ type request struct {
 	Unlock  bool   `json:"unlock"`  // login: Secret is the passphrase
 	Replace bool   `json:"replace"` // add: move another tool's wl-paste aside
 	Refused bool   `json:"refused"` // add: probe found that docker does not talk to this user
+	Codex   bool   `json:"codex"`   // add: set up Codex although the server has a desktop of its own
 	ID      string `json:"id"`      // check, retry, remove
 }
 
@@ -275,7 +276,7 @@ func (a *app) do(action string, req request) (any, error) {
 		if !t.valid() {
 			return nil, &sshError{Code: "input", Detail: t.Host}
 		}
-		return object{}, a.add(ctx, t, req.Replace, req.Refused)
+		return object{}, a.add(ctx, t, req.Replace, req.Refused, req.Codex)
 	case "check":
 		if l := a.link(req.ID); l != nil {
 			text, err := l.check(ctx)
@@ -404,8 +405,8 @@ func (a *app) rememberKey(t Target) {
 	a.save()
 }
 
-func (a *app) add(ctx context.Context, t Target, replace, refused bool) error {
-	warnings, err := t.install(ctx, replace)
+func (a *app) add(ctx context.Context, t Target, replace, refused, codex bool) error {
+	warnings, err := t.install(ctx, replace, codex)
 	if err != nil {
 		return err
 	}

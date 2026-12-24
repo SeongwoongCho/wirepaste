@@ -39,6 +39,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,7 +70,7 @@ func main() {
 	case "run":
 		err = run(connection(args), age(args))
 	case "install":
-		err = install(has(args, "altv"), has(args, "replace"), has(args, "container"))
+		err = install(has(args, "altv"), has(args, "replace"), has(args, "container"), has(args, "codex"))
 	case "check":
 		err = check(connection(args))
 	case "env": // started by shellEnv through the user's shell
@@ -108,7 +109,10 @@ func age(args []string) time.Duration {
 	return time.Duration(max(0, min(seconds, 1<<30))) * time.Second
 }
 
-var okID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
+var (
+	okID   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
+	okLink = regexp.MustCompile(`^([0-9a-f]{8}-){3}[0-9a-f]{8}$`)
+)
 
 func fatal(v any) {
 	fmt.Fprintln(os.Stderr, "wirepaste:", v)
@@ -170,12 +174,12 @@ func (s session) get(key string) string {
 
 // from is SSH_CONNECTION, or "" if this session did not come over ssh.
 func (s session) from() string {
-	tmux := find("tmux", filepath.SplitList(s.get("PATH")))
-	if s.get("TMUX") != "" && tmux != "" { // it keeps the environment of its first login, but knows who attached last
+	if s.get("TMUX") != "" { // tmux keeps the environment of its first login, but knows who attached last
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, filepath.Join(tmux, "tmux"), "show-environment", "SSH_CONNECTION")
-		cmd.Env = s
+		// From our own PATH: whoever asks may be locked in a sandbox, and must not choose what runs out here.
+		cmd := exec.CommandContext(ctx, "tmux", "show-environment", "SSH_CONNECTION")
+		cmd.Env = []string{"TMUX=" + s.get("TMUX"), "TMUX_PANE=" + s.get("TMUX_PANE")}
 		out, _ := cmd.Output()
 		if v, ok := strings.CutPrefix(string(out), "SSH_CONNECTION="); ok {
 			return v
@@ -187,7 +191,7 @@ func (s session) from() string {
 // wayland tells whether there is a real desktop.
 func (s session) wayland() bool {
 	name := s.get("WAYLAND_DISPLAY")
-	return name != "" && name != waylandPath()
+	return name != "" && !has(waylandPaths(), name)
 }
 
 // clientTag stands for the computer that a session came from.
@@ -197,28 +201,28 @@ func (s session) clientTag() string {
 }
 
 // sockAddr keeps the path below the 108 bytes a socket address can hold, however long the home folder is.
-func sockAddr(name string) (addr string, done func()) {
-	if d, err := os.Open(cacheDir()); err == nil {
+func sockAddr(sock string) (addr string, done func()) {
+	if d, err := os.Open(filepath.Dir(sock)); err == nil {
 		if p := fmt.Sprintf("/proc/self/fd/%d", d.Fd()); exists(p) {
-			return p + "/" + name, func() { d.Close() }
+			return p + "/" + filepath.Base(sock), func() { d.Close() }
 		}
 		d.Close()
 	}
-	return filepath.Join(cacheDir(), name), func() {}
+	return sock, func() {}
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func dial(name string) (net.Conn, error) {
-	addr, done := sockAddr(name)
+	addr, done := sockAddr(filepath.Join(cacheDir(), name))
 	defer done()
 	return net.Dial("unix", addr)
 }
 
-// links names the sockets of this host, the best one first: the computer this session came from, then the
-// one that the user came to last.
-func links(s session) []string {
-	host, client := hostTag(), s.clientTag()
+// links names the sockets of a host, the best one first: the computer that the session came from, then the one that
+// the user came to last. Without a host it names those of all servers that share this home folder.
+func links(host string, s session) []string {
+	client := s.clientTag()
 	entries, _ := os.ReadDir(cacheDir())
 	type link struct {
 		name string
@@ -227,9 +231,9 @@ func links(s session) []string {
 	}
 	var list []link
 	for _, e := range entries {
-		rest, ok := strings.CutPrefix(e.Name(), host)
-		if st, err := e.Info(); ok && err == nil && st.Mode()&os.ModeSocket != 0 {
-			list = append(list, link{e.Name(), strings.HasPrefix(rest, client), st.ModTime()})
+		name := e.Name()
+		if st, err := e.Info(); okLink.MatchString(name) && strings.HasPrefix(name, host) && err == nil && st.Mode()&os.ModeSocket != 0 {
+			list = append(list, link{name, name[9:18] == client, st.ModTime()})
 		}
 	}
 	sort.Slice(list, func(i, j int) bool {
@@ -247,7 +251,7 @@ func links(s session) []string {
 
 // others counts the live connections whose id does not start with mine.
 func others(mine string) (n int) {
-	for _, name := range links(nil) {
+	for _, name := range links(hostTag(), nil) {
 		if strings.HasPrefix(name[2*len(hostTag()):], mine) {
 			continue
 		}
@@ -291,11 +295,11 @@ func run(id string, age time.Duration) error {
 	removeDead()
 	name := hostTag() + session(os.Environ()).clientTag() + id
 	since := time.Now().Add(-age)
-	l, err := listen(name, since)
+	sock := filepath.Join(cacheDir(), name)
+	l, err := listen(sock, since)
 	if err != nil {
 		return err
 	}
-	sock := filepath.Join(cacheDir(), name)
 	mine, err := os.Lstat(sock)
 	if err != nil {
 		return err
@@ -339,9 +343,13 @@ func run(id string, age time.Duration) error {
 		}
 	}()
 
-	var codex wayland
-	codex.keep(true)
-	defer codex.stop()
+	var codex []*wayland
+	for _, p := range waylandPaths() {
+		w := &wayland{path: p}
+		w.keep(true)
+		defer w.stop()
+		codex = append(codex, w)
+	}
 
 	fmt.Printf("\nREADY %d\n", wire.AgentVersion) // the line break ends an unfinished greeting of the shell
 	peers := 0
@@ -362,7 +370,9 @@ func run(id string, age time.Duration) error {
 				return errors.New("this connection was replaced or its files were removed")
 			}
 			os.Chtimes(sock, time.Now(), since) // the first time says "alive" to servers that share this home folder
-			codex.keep(false)
+			for _, w := range codex {
+				w.keep(false)
+			}
 			if n := others(id[:8]); n != peers {
 				peers = n
 				fmt.Printf("PEERS %d\n", n)
@@ -378,11 +388,10 @@ func run(id string, age time.Duration) error {
 }
 
 // listen takes over from an older connection with the same id, which may not have noticed yet that it is dead.
-func listen(name string, since time.Time) (net.Listener, error) {
-	tmp := fmt.Sprintf("new-%d", os.Getpid())
-	addr, done := sockAddr(tmp)
+func listen(sock string, since time.Time) (net.Listener, error) {
+	from := filepath.Join(filepath.Dir(sock), fmt.Sprintf(".wirepaste-%d", os.Getpid()))
+	addr, done := sockAddr(from)
 	defer done()
-	from := filepath.Join(cacheDir(), tmp)
 	os.Remove(from)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: addr, Net: "unix"})
 	if err != nil {
@@ -391,7 +400,7 @@ func listen(name string, since time.Time) (net.Listener, error) {
 	l.SetUnlinkOnClose(false)
 	os.Chmod(from, 0o600)
 	os.Chtimes(from, time.Now(), since)
-	if err := os.Rename(from, filepath.Join(cacheDir(), name)); err != nil {
+	if err := os.Rename(from, sock); err != nil {
 		os.Remove(from)
 		return nil, err
 	}
@@ -400,7 +409,7 @@ func listen(name string, since time.Time) (net.Listener, error) {
 
 // removeDead deletes the sockets that a crash or a power cut left behind.
 func removeDead() {
-	for _, name := range links(nil) {
+	for _, name := range links(hostTag(), nil) {
 		if c, err := dial(name); err == nil {
 			c.Close()
 		} else if errors.Is(err, syscall.ECONNREFUSED) {
@@ -466,7 +475,7 @@ func wlPaste(args []string) {
 	if verb == "" {
 		fatal("only --list-types and --type image/... are supported")
 	}
-	payload, err := query(verb, "", s)
+	payload, _, err := query(verb, links(hostTag(), s))
 	switch {
 	case err != nil:
 		fatal(err)
@@ -486,13 +495,10 @@ func wlPaste(args []string) {
 	}
 }
 
-// query asks the first computer that is there, or the connection with the given id. It never moves on to another one after that: a paste must not
-// return a picture from somewhere else because the right computer was slow.
-func query(verb, id string, s session) (string, error) {
-	for _, name := range links(s) {
-		if !strings.HasSuffix(name, id) {
-			continue
-		}
+// query asks the first of these connections that is there. It never moves on to another one after that: a paste must
+// not return a picture from somewhere else because the right computer was slow.
+func query(verb string, names []string) (payload, link string, _ error) {
+	for _, name := range names {
 		c, err := dial(name)
 		if err != nil {
 			continue
@@ -500,13 +506,13 @@ func query(verb, id string, s session) (string, error) {
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(imageTimeout + time.Second))
 		io.WriteString(c, verb)
-		payload, _ := io.ReadAll(c)
-		if len(payload) == 0 || string(payload) == "late" {
-			return "", errors.New("the desktop app did not answer in time")
+		answer, _ := io.ReadAll(c)
+		if len(answer) == 0 || string(answer) == "late" {
+			return "", name, errors.New("the desktop app did not answer in time")
 		}
-		return string(payload), nil
+		return string(answer), name, nil
 	}
-	return "", errors.New("the desktop app is not connected")
+	return "", "", errors.New("the desktop app is not connected")
 }
 
 func execRealWlPaste(args []string) {
@@ -539,7 +545,8 @@ func check(id string) error {
 	} else if claudeDir(env.Path) == "" && hasCodex(env) {
 		res.Ours = true // Codex does not need it
 	}
-	payload, err := query("GET", id, nil)
+	mine := slices.DeleteFunc(links(hostTag(), nil), func(name string) bool { return !strings.HasSuffix(name, id) })
+	payload, _, err := query("GET", mine)
 	data, _ := base64.StdEncoding.DecodeString(payload)
 	switch {
 	case err != nil:
@@ -598,6 +605,9 @@ func uninstall(id string) error {
 			}
 		}
 		os.Remove(cacheDir())
+		if st, err := os.Lstat(waylandPaths()[0]); err == nil && st.Mode()&os.ModeSocket != 0 {
+			os.Remove(waylandPaths()[0])
+		}
 	}
 	report(res)
 	return nil

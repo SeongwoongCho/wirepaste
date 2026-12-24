@@ -40,7 +40,7 @@ Checked against each project's own documentation on 2026-12-24. Something wrong 
 | **Setup** | type the address in a window | a command per host, which needs a `Host` entry in `~/.ssh/config` | a command per host |
 | **Your ssh config** | stays as it is | gets a `RemoteForward` ² | gets a `RemoteForward` |
 | **SSH session that is already open** | keeps working ¹ | open a new one ² | open a new one |
-| **Codex** | pastes the same way | pastes the same way, through an X server (Xvfb) on the server, which can need `sudo` | run a command on the server, paste the path it prints |
+| **Codex** | the image, with the paste key ¹ | the image, with the paste key; needs an X server (Xvfb) on the server | run a command on the server, paste the path it prints |
 | **Extra packages on the server** | nothing | `curl`, `bash`, `xclip` or `wl-paste` ² | `curl` |
 | **Also** | | **text back to your computer, notifications**, opencode, Cursor | **local paste fixes, WSL2** |
 | **Repository since** | new | **March 2026** | **April 2026** |
@@ -64,8 +64,8 @@ a folder of your `PATH` there, usually `~/.local/bin`. It asks your computer for
 keeps open. No port is opened on the server.
 
 Codex does not run a program for this. It reads the clipboard of a Wayland desktop, so the same `wl-paste` also plays a desktop that
-has a clipboard and nothing else. One line in `~/.codex/.env` tells Codex where it is, and one entry in its `config.toml` keeps that
-line away from the commands Codex runs.
+has a clipboard and nothing else. A line in `~/.codex/.env` (`WAYLAND_DISPLAY`) tells Codex where it is, and an entry in its
+`config.toml` empties that variable for the commands Codex runs.
 
 If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
 cannot tell them apart, for example behind one router, it asks the one you came to last.
@@ -101,6 +101,8 @@ that a change there is noticed early.
 - On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
 - Claude Code or Codex has to run on the server you connected, not on another one behind it.
 - Codex installed later? Connect the server once more in the window.
+- If the server has a Wayland desktop of its own, the window asks before it sets up Codex, because Codex would then find only the X
+  clipboard when you use it at that desktop.
 - With `ssh -X`, Claude Code asks the X clipboard first.
 - sway, i3 and similar Linux desktops do not start apps at login. There, add `wirepaste --login` to your config.
 

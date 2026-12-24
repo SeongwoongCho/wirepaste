@@ -180,7 +180,7 @@ func agentKeys(ctx context.Context) string {
 // repair installs the program on the server again: a container was recreated, or this app is newer.
 func (l *Link) repair(ctx context.Context) *sshError {
 	t := l.get()
-	warnings, err := t.install(ctx, false)
+	warnings, err := t.install(ctx, false, false)
 	if err != nil {
 		var e *sshError
 		if !errors.As(err, &e) {

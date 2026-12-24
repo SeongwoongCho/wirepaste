@@ -685,7 +685,7 @@ type terminal struct {
 }
 
 func (c *computer) terminal(command string) *terminal {
-	w := &terminal{c, "wirepaste-e2e-" + c.t.Name()}
+	w := &terminal{c, "wirepaste-e2e-" + random(4)}
 	c.t.Cleanup(func() {
 		if c.t.Failed() {
 			c.t.Log(w.screen())

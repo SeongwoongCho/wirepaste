@@ -135,50 +135,62 @@ func TestPlace(t *testing.T) {
 }
 
 func TestCodexSettings(t *testing.T) {
-	const ours = header + exclude
+	const ours = header + empty
+	const text = "a = \"\"\"\n[shell_environment_policy.set]\n\\\"\"\"\"\"\nb = '#'\n"
 	for _, c := range []struct{ before, after string }{
 		{"", ours},
 		{"model = \"x\"\n", "model = \"x\"\n" + ours},
 		{"[tui]\na = 1", "[tui]\na = 1\n" + ours},
-		{"# [shell_environment_policy]\n", "# [shell_environment_policy]\n" + ours},
-		{"[shell_environment_policy]\ninherit = \"core\"\n[tui]\n", "[shell_environment_policy]\n" + exclude + "inherit = \"core\"\n[tui]\n"},
-		{"[ shell_environment_policy ] # mine\nignore_default_excludes = true\n", "[ shell_environment_policy ] # mine\n" + exclude + "ignore_default_excludes = true\n"},
-		{"[shell_environment_policy]\nexclude = [\"AWS_*\"]\n", "[shell_environment_policy]\nexclude = [" + item + "\"AWS_*\"]\n"},
-		{"[shell_environment_policy]\nexclude = []\n", "[shell_environment_policy]\nexclude = [" + item + "]\n"},
+		{"# [shell_environment_policy.set]\n", "# [shell_environment_policy.set]\n" + ours},
+		{text, text + ours},
+		{"[shell_environment_policy]\nexclude = [\"AWS_*\"]\n[tui]\n", "[shell_environment_policy]\nexclude = [\"AWS_*\"]\n[tui]\n" + ours},
+		{"[shell_environment_policy.filters]\n\"AWS_*\" = \"exclude\"\n", "[shell_environment_policy.filters]\n\"AWS_*\" = \"exclude\"\n" + ours},
+		{"[ shell_environment_policy . set ] # WAYLAND_DISPLAY\nA = \"1\"\n[tui]\n", "[ shell_environment_policy . set ] # WAYLAND_DISPLAY\n" + empty + "A = \"1\"\n[tui]\n"},
+		{"a = 'set.WAYLAND_DISPLAY = 1'\n", "a = 'set.WAYLAND_DISPLAY = 1'\n" + ours},
+		{"[mcp_servers.x.env]\nWAYLAND_DISPLAY = \"wayland-0\"\n", "[mcp_servers.x.env]\nWAYLAND_DISPLAY = \"wayland-0\"\n" + ours},
 	} {
-		got, warning := withExclude([]byte(c.before))
+		got, warning := withEmpty([]byte(c.before))
 		if string(got) != c.after || warning != "" {
 			t.Errorf("%q: got %q %q", c.before, got, warning)
 		}
-		if again, warning := withExclude(got); again != nil || warning != "" {
+		if again, warning := withEmpty(got); again != nil || warning != "" {
 			t.Errorf("%q: not finished: %q %q", c.before, again, warning)
 		}
-		if back, _ := withoutExclude(got); string(back) != string(endLine([]byte(c.before))) {
+		if back, _ := withoutEmpty(got); string(back) != string(endLine([]byte(c.before))) {
 			t.Errorf("%q: came back as %q", c.before, back)
 		}
 	}
 	for _, unsafe := range []string{"shell_environment_policy.inherit = \"all\"\n", "shell_environment_policy = { inherit = \"all\" }\n",
-		"[shell_environment_policy]\n[shell_environment_policy.filters]\n\"A\" = \"exclude\"\n", "[shell_environment_policy]\n\"exclude\" = []\n",
-		"[shell_environment_policy]\nfilters = {}\n"} {
-		if got, warning := withExclude([]byte(unsafe)); got != nil || warning == "" {
+		"[shell_environment_policy]\nset = { A = \"1\" }\n", "[shell_environment_policy]\nset = { A = \"WAYLAND_DISPLAY\" }\n", "[shell_environment_policy]\n\"set\".A = \"1\"\n", "[shell_environment_policy]\n\"s\\u0065t\" = {}\n",
+		"[\"shell_environment_polic\\u0079\"]\n", "[\"shell_environment_policy\"]\n", "a = \"\"\"\n", "a = 'b\n"} {
+		if got, warning := withEmpty([]byte(unsafe)); got != nil || warning == "" {
 			t.Errorf("%q: got %q %q", unsafe, got, warning)
 		}
 	}
-	if got, warning := withExclude([]byte("[shell_environment_policy.filters]\nWAYLAND_DISPLAY = \"exclude\"\n")); got != nil || warning != "" {
-		t.Errorf("the user has done it already: got %q %q", got, warning)
+	for _, done := range []string{"[shell_environment_policy]\nset = { WAYLAND_DISPLAY = \"\" }\n",
+		"[shell_environment_policy.set]\n\"WAYLAND_DISPLAY\" = \"\"\n"} {
+		if got, warning := withEmpty([]byte(done)); got != nil || warning != "" {
+			t.Errorf("%q: the user has done it already: got %q %q", done, got, warning)
+		}
+		if got, _ := withoutEmpty([]byte(done)); got != nil {
+			t.Errorf("%q: took away a line of the user: %q", done, got)
+		}
 	}
-	// What the user wrote stays, also inside our section and when it looks like ours.
-	if got, _ := withoutExclude([]byte(ours + "inherit = \"core\"\n")); string(got) != header+"inherit = \"core\"\n" {
-		t.Errorf("got %q", got)
+	if got, _ := withoutEmpty([]byte(strings.ReplaceAll("[tui]\n"+ours, "\n", "\r\n"))); string(got) != "[tui]\r\n" {
+		t.Errorf("other line breaks: %q", got)
 	}
-	if got, _ := withoutExclude([]byte("[shell_environment_policy]\nexclude = [\"WAYLAND_DISPLAY\"]\n")); got != nil {
-		t.Errorf("got %q", got)
+	if got, _ := withoutEmpty([]byte(strings.TrimSpace(ours))); got == nil || len(got) > 0 {
+		t.Errorf("no line break at the end: %q", got)
+	}
+	if got, _ := withoutEmpty([]byte(ours + "A = \"1\"\n")); string(got) != header+"A = \"1\"\n" {
+		t.Errorf("what the user added later has to stay: %q", got)
 	}
 }
 
 func TestSetUpCodex(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("HOME", root)
+	runtimeDir = "/nonexistent"
 	env := environment{}
 	read := func(name string) string {
 		data, _ := os.ReadFile(filepath.Join(root, ".codex", name))
@@ -188,19 +200,26 @@ func TestSetUpCodex(t *testing.T) {
 	if hasCodex(env) {
 		t.Error("there is no Codex here")
 	}
-	if w := setUpCodex(env); w != "codexnew" || read(".env") != line || read("config.toml") != header+exclude {
+	if w := setUpCodex(env, false, false); w != "codexnew" || read(".env") != line || read("config.toml") != header+empty {
 		t.Errorf("%q %q %q", w, read(".env"), read("config.toml"))
 	}
-	if w := setUpCodex(env); w != "" || !hasCodex(env) {
+	if w := setUpCodex(env, false, false); w != "" || !hasCodex(env) {
 		t.Errorf("the second time: %q", w)
 	}
 	forgetCodex(env)
 	if left, err := os.ReadDir(filepath.Join(root, ".codex")); err == nil {
 		t.Errorf("left behind: %v", left)
 	}
+	if w := setUpCodex(env, true, false); w != "codexnew" || read(".env") != line+sshLine {
+		t.Errorf("in a container: %q %q", w, read(".env"))
+	}
+	if w := setUpCodex(env, true, false); w != "" {
+		t.Errorf("in a container, the second time: %q", w)
+	}
+	forgetCodex(env)
 	os.Mkdir(filepath.Join(root, ".codex"), 0o700)
 	os.WriteFile(filepath.Join(root, ".codex", ".env"), []byte("OPENAI_API_KEY=x"), 0o600)
-	if w := setUpCodex(env); w != "codexnew" || read(".env") != "OPENAI_API_KEY=x\n"+line {
+	if w := setUpCodex(env, false, false); w != "codexnew" || read(".env") != "OPENAI_API_KEY=x\n"+line {
 		t.Errorf("%q %q", w, read(".env"))
 	}
 	forgetCodex(env)
@@ -208,7 +227,8 @@ func TestSetUpCodex(t *testing.T) {
 		t.Errorf("%q", read(".env"))
 	}
 	os.WriteFile(filepath.Join(root, ".codex", ".env"), []byte("WAYLAND_DISPLAY=wayland-0\n"), 0o600)
-	if w := setUpCodex(env); w != "codexenv" || read(".env") != "WAYLAND_DISPLAY=wayland-0\n" {
+	os.Remove(filepath.Join(root, ".codex", "config.toml"))
+	if w := setUpCodex(env, false, false); w != "codexenv" || read(".env") != "WAYLAND_DISPLAY=wayland-0\n" || read("config.toml") != "" {
 		t.Errorf("another desktop: %q %q", w, read(".env"))
 	}
 }
@@ -217,7 +237,7 @@ func TestSetUpCodex(t *testing.T) {
 func TestWayland(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	os.MkdirAll(cacheDir(), 0o700)
-	app, err := listen(hostTag()+short("192.0.2.1")+"-00000001-00000001", time.Now())
+	app, err := listen(filepath.Join(cacheDir(), hostTag()+short("192.0.2.1")+"-00000001-00000001"), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +315,7 @@ func TestWayland(t *testing.T) {
 		{"ssh -X", append(session{"DISPLAY=:1"}, ssh...), "none", nil, "closed"},
 		{"at the server", session{"DISPLAY=:0"}, "", nil, "closed"},
 		{"at a server with Wayland", session{"WAYLAND_DISPLAY=wayland-0"}, "", nil, "closed"},
-		{"in a container", session{"WAYLAND_DISPLAY=" + waylandPath()}, "image/png", nil, started + "5.0 ff000000.0 5.1 done"},
+		{"in a container", session{"WAYLAND_DISPLAY=" + waylandPaths()[0]}, "image/png", nil, started + "5.0 ff000000.0 5.1 done"},
 	} {
 		if c.types != "" {
 			types <- c.types
@@ -324,15 +344,17 @@ func TestWayland(t *testing.T) {
 func TestWaylandTakesTurns(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	os.MkdirAll(cacheDir(), 0o700)
+	runtimeDir = "/nonexistent"
+	p := waylandPaths()[0]
 	serves := func(w *wayland) bool {
-		c, err := dial(waylandName)
+		c, err := net.Dial("unix", p)
 		if err == nil {
 			c.Close()
 		}
-		now, _ := os.Lstat(waylandPath())
+		now, _ := os.Lstat(p)
 		return err == nil && w.l != nil && os.SameFile(now, w.file)
 	}
-	var a, b wayland
+	a, b := wayland{path: p}, wayland{path: p}
 	a.keep(true)
 	b.keep(false)
 	if !serves(&a) || b.l != nil {
@@ -349,16 +371,117 @@ func TestWaylandTakesTurns(t *testing.T) {
 	if !serves(&a) {
 		t.Error("the other one has to step in")
 	}
+	mine := filepath.Join(cacheDir(), "file")
+	os.WriteFile(mine, []byte("x"), 0o600)
+	c := wayland{path: mine}
+	c.keep(true)
+	if data, _ := os.ReadFile(mine); c.l != nil || string(data) != "x" {
+		t.Error("took the place of a file that is not a socket")
+	}
 	a.l.Close() // a crash leaves the file behind
-	b = wayland{}
+	b = wayland{path: p}
 	b.keep(false)
 	if b.l != nil {
 		t.Error("too early")
 	}
 	old := time.Now().Add(-2 * time.Minute)
-	os.Chtimes(waylandPath(), old, old)
+	os.Chtimes(p, old, old)
 	b.keep(false)
 	if !serves(&b) {
 		t.Error("a dead socket has to be replaced")
+	}
+}
+
+func TestEditLeavesOddFilesAlone(t *testing.T) {
+	dir := t.TempDir()
+	link, pipe := filepath.Join(dir, "link"), filepath.Join(dir, "pipe")
+	os.Symlink(filepath.Join(dir, "nothing"), link)
+	syscall.Mkfifo(pipe, 0o600)
+	for _, p := range []string{link, pipe, dir} {
+		if w := edit(p, 0o600, "failed", func([]byte) ([]byte, string) { return []byte("x"), "" }); w != "failed" {
+			t.Errorf("%s: got %q", p, w)
+		}
+	}
+	if to, _ := os.Readlink(link); to != filepath.Join(dir, "nothing") {
+		t.Error("the link was replaced")
+	}
+}
+
+func TestTmuxComesFromOurPath(t *testing.T) {
+	ours, theirs := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(ours, "tmux"), []byte("#!/bin/sh\necho SSH_CONNECTION=ours $EVIL\n"), 0o755)
+	os.WriteFile(filepath.Join(theirs, "tmux"), []byte("#!/bin/sh\necho SSH_CONNECTION=theirs\n"), 0o755)
+	t.Setenv("PATH", ours)
+	if from := strings.TrimSpace((session{"TMUX=x", "PATH=" + theirs, "EVIL=evil"}).from()); from != "ours" {
+		t.Errorf("got %q", from)
+	}
+}
+
+func FuzzCodexConfig(f *testing.F) {
+	f.Add([]byte("a = \"\"\"\n\"\"\"\n[shell_environment_policy]\nexclude = [] # x\n[shell_environment_policy.set]\n[b]\n"))
+	f.Add([]byte(header + empty))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		got, _ := withEmpty(data)
+		if got == nil {
+			return
+		}
+		if again, w := withEmpty(got); again != nil || w != "" {
+			return // edit does not write such a result
+		}
+		if back, _ := withoutEmpty(got); !bytes.Contains(data, []byte("# wirepaste")) && !bytes.Equal(back, endLine(data)) {
+			t.Errorf("%q came back as %q", data, back)
+		}
+	})
+}
+
+func TestLinks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	os.MkdirAll(cacheDir(), 0o700)
+	other, one, two := short("other host")+"-", short("192.0.2.1")+"-", short("192.0.2.2")+"-"
+	for i, name := range []string{hostTag() + one + "00000001-00000001", hostTag() + two + "00000002-00000001", other + two + "00000002-00000002", "wayland"} {
+		l, err := listen(filepath.Join(cacheDir(), name), time.Now().Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+	}
+	for _, c := range []struct{ host, from, want string }{
+		{hostTag(), "192.0.2.1", "1-1 2-1"}, {hostTag(), "", "2-1 1-1"}, // the one the user came to last
+		{"", "192.0.2.1", "1-1 2-2 2-1"}, {"", "", "2-2 2-1 1-1"},
+	} {
+		var got []string
+		for _, name := range links(c.host, session{"SSH_CONNECTION=" + c.from + " 5"}) {
+			got = append(got, name[25:26]+"-"+name[34:])
+		}
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%q from %q: got %q, want %q", c.host, c.from, got, c.want)
+		}
+	}
+}
+
+func TestSetUpCodexIsAllOrNothing(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	runtimeDir = "/nonexistent"
+	os.Mkdir(filepath.Join(root, ".codex"), 0o700)
+	os.Symlink("/proc/version", filepath.Join(root, ".codex", ".env")) // can be read, but its folder takes no new file
+	if w := setUpCodex(environment{}, false, false); w != "codexenv" || exists(filepath.Join(root, ".codex", "config.toml")) {
+		t.Errorf("got %q", w)
+	}
+}
+
+func TestRealDesktopIsLeftAlone(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	runtimeDir = filepath.Join(root, "run")
+	os.MkdirAll(runtimeDir, 0o700)
+	os.WriteFile(filepath.Join(runtimeDir, "wayland-0"), nil, 0o600)
+	for _, c := range []struct {
+		anyway bool
+		want   string
+	}{{false, "codexdesktop"}, {true, "codexnew"}, {false, ""}} { // once the user has decided, that stays
+		if w := setUpCodex(environment{}, false, c.anyway); w != c.want || exists(filepath.Join(root, ".codex", ".env")) == (c.want == "codexdesktop") {
+			t.Errorf("%v: got %q, want %q", c.anyway, w, c.want)
+		}
 	}
 }

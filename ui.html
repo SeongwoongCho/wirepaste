@@ -123,7 +123,7 @@ const en = {
   orLine: "Or let it in yourself: run this line in a terminal on the server, then press Connect again.",
   keysOnly: "This server only accepts SSH keys, and it refused yours. If your key file has another name, type it too: -i path/to/key user@server",
   jumpHost: "Another server is on the way to this one. It has to let you in without a question, so load its key with ssh-add first.",
-  reinstall: "Install it again", replace: "Replace it", replaceHint: "Uninstalling wirepaste puts the old one back.",
+  codexAnyway: "Set up Codex anyway", reinstall: "Install it again", replace: "Replace it", replaceHint: "Uninstalling wirepaste puts the old one back.",
   works: size => `It works. The server just read the image in your clipboard (${size}).`,
   worksEmpty: "The connection works. There is no image in your clipboard now; copy one and test again.",
   notOurs: p => p ? `A terminal on the server finds another wl-paste first: ${p}` : "A new terminal on the server does not find wl-paste. Put ~/.local/bin into its PATH.",
@@ -155,8 +155,9 @@ const en = {
     shadowed: p => `Another wl-paste is found first: ${p}. Put ~/.local/bin at the start of your PATH on the server.`,
     noclaude: "Neither Claude Code nor Codex was found for this user. If you run them as another user or in a container, connect to that one instead.",
     codexnew: "If Codex is open on the server, start it once more. It learns about the clipboard only when it starts.",
+    codexdesktop: "Codex was not set up, because this server has a desktop of its own. If you also use Codex at that desktop, it would only find the X clipboard there, and the commands it runs would no longer find the Wayland desktop.",
     codexenv: "Codex was not set up, because the .env file in ~/.codex could not be changed or already names a WAYLAND_DISPLAY.",
-    codexconfig: "Codex was not set up, because its config.toml has a shell_environment_policy that is not safe to change automatically. Exclude WAYLAND_DISPLAY there, then connect again.",
+    codexconfig: "Codex was not set up, because its config.toml is written in a way that is not safe to change automatically. Add WAYLAND_DISPLAY = \"\" under [shell_environment_policy.set] there, then connect again.",
     altv: "Claude Code already uses Alt+V for something else, so that was left alone. Paste with Ctrl+V if your terminal passes it on.",
     keybindings: "Claude Code's keybindings.json could not be read, so Alt+V was not added.",
   },
@@ -188,7 +189,7 @@ const ko = {
   orLine: "또는 직접 허용할 수도 있습니다. 서버의 터미널에서 이 줄을 실행한 뒤 연결을 다시 누르세요.",
   keysOnly: "이 서버는 SSH 키로만 로그인할 수 있는데, 가진 키를 거부했습니다. 키 파일 이름이 다르면 함께 입력하세요: -i 키파일 user@server",
   jumpHost: "이 서버로 가는 길에 다른 서버가 있습니다. 그 서버는 질문 없이 들어갈 수 있어야 하니, 먼저 ssh-add로 키를 올려 두세요.",
-  reinstall: "다시 설치", replace: "바꾸기", replaceHint: "wirepaste를 제거하면 원래 것으로 되돌립니다.",
+  codexAnyway: "그래도 Codex 설정", reinstall: "다시 설치", replace: "바꾸기", replaceHint: "wirepaste를 제거하면 원래 것으로 되돌립니다.",
   works: size => `잘 됩니다. 서버가 방금 클립보드의 이미지를 읽었습니다 (${size}).`,
   worksEmpty: "연결은 잘 됩니다. 지금 클립보드에 이미지가 없으니, 하나 복사하고 다시 테스트하세요.",
   notOurs: p => p ? `서버의 터미널이 다른 wl-paste를 먼저 찾습니다: ${p}` : "서버의 새 터미널이 wl-paste를 찾지 못합니다. PATH에 ~/.local/bin을 넣으세요.",
@@ -220,8 +221,9 @@ const ko = {
     shadowed: p => `다른 wl-paste가 먼저 실행됩니다: ${p}. 서버의 PATH 맨 앞에 ~/.local/bin을 두세요.`,
     noclaude: "이 사용자에게서 Claude Code도 Codex도 찾지 못했습니다. 다른 사용자나 컨테이너에서 쓴다면 그쪽으로 연결하세요.",
     codexnew: "서버에 Codex가 열려 있다면 한 번 다시 시작하세요. Codex는 시작할 때만 클립보드 위치를 읽습니다.",
+    codexdesktop: "이 서버에는 자체 데스크톱이 있어 Codex는 설정하지 않았습니다. 설정하면, 그 데스크톱에 앉아 쓰는 Codex는 X 클립보드만 보게 되고 Codex가 실행한 명령은 Wayland 화면을 찾지 못합니다.",
     codexenv: "Codex는 설정하지 못했습니다. ~/.codex의 .env를 고칠 수 없거나, 이미 다른 WAYLAND_DISPLAY가 들어 있습니다.",
-    codexconfig: "Codex는 설정하지 못했습니다. config.toml의 shell_environment_policy를 자동으로 고치면 안전하지 않습니다. 거기서 WAYLAND_DISPLAY를 제외한 뒤 다시 연결하세요.",
+    codexconfig: "Codex는 설정하지 못했습니다. config.toml이 자동으로 고치기에 안전하지 않은 형태입니다. [shell_environment_policy.set] 아래에 WAYLAND_DISPLAY = \"\"를 넣고 다시 연결하세요.",
     altv: "Claude Code가 이미 Alt+V를 다른 기능에 쓰고 있어 그대로 두었습니다. 터미널이 넘겨준다면 Ctrl+V로 붙여넣으세요.",
     keybindings: "Claude Code의 keybindings.json을 읽지 못해 Alt+V를 추가하지 않았습니다.",
   },
@@ -295,7 +297,8 @@ function card(t) {
         : button(T.tryNow, () => act(() => api("retry", { id: t.id })))));
   }
   if (t.state === "connected") {
-    for (const w of t.warnings || []) parts.push(note(warningText(w)));
+    for (const w of t.warnings || []) parts.push(note(warningText(w),
+      w === "codexdesktop" ? button(T.codexAnyway, () => act(() => api("add", { target: t.target, codex: true }))) : null));
     if (t.peers) parts.push(note(T.peers, el("br"), button(T.prefer, () => act(() => api("retry", { id: t.id })))));
     if (tests[t.id]) parts.push(tests[t.id]);
   }
