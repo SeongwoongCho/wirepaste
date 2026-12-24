@@ -1,0 +1,25 @@
+name: Something does not work
+description: Pasting, connecting, installing or uninstalling
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: The text in the wirepaste window helps, also what "Test" says there.
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Your computer
+      placeholder: Windows 11, wirepaste v0.1.0, Windows Terminal
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: The server
+      placeholder: Ubuntu 24.04, Claude Code 2.1.358, inside tmux
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: Log
+      description: |
+        wirepaste.log is in %LocalAppData%\wirepaste (Windows), ~/.config/wirepaste (Linux) or ~/Library/Application Support/wirepaste (macOS).
+        It holds server names and user names. Take out what you do not want to show.
+      render: text

@@ -84,15 +84,18 @@ More in [SECURITY.md](SECURITY.md).
 | | |
 |---|---|
 | Linux | Tested end to end with OpenSSH and Claude Code 2.1.358 |
-| Windows | Tested end to end by hand under Wine with Microsoft's OpenSSH, and its clipboard on a real Windows in CI. **Not yet on a desktop PC** |
-| macOS | Clipboard tested on a real macOS in CI. **Nobody has used it on a desktop yet** |
+| Windows | Tested end to end under Wine with Microsoft's OpenSSH. CI installs it on a real Windows and reads the clipboard there. **Not yet used on a desktop PC** |
+| macOS | CI installs it on a real macOS and reads the clipboard there. **Nobody has used it on a desktop yet** |
 
 Reports are very welcome, above all from Windows and macOS. A test also pastes into the latest Claude Code every week, so that a
 change there is noticed early.
 
-**Limits:** the clipboard has to hold one image or one PNG, JPEG or GIF file. On Windows the app uses the ssh, keys and hosts of Windows
-itself, not those inside WSL. If you use `ssh -X`, Claude Code asks the X clipboard first. sway, i3 and
-similar Linux desktops do not start apps at login by themselves; there, add `wirepaste --login` to your config.
+**Limits**
+
+- The clipboard has to hold one image, or one PNG, JPEG or GIF file.
+- On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
+- With `ssh -X`, Claude Code asks the X clipboard first.
+- sway, i3 and similar Linux desktops do not start apps at login. There, add `wirepaste --login` to your config.
 
 ## Build
 
