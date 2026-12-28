@@ -97,7 +97,7 @@ More in [SECURITY.md](SECURITY.md).
 | | |
 |---|---|
 | Linux | Tested end to end with OpenSSH, Claude Code 2.1.358 and Codex 0.180.0 |
-| Windows | Tested end to end under Wine with Microsoft's OpenSSH. CI installs it on a real Windows and reads the clipboard there. **Not yet used on a desktop PC** |
+| Windows | Tested end to end under Wine with Microsoft's OpenSSH. CI installs it on a real Windows and reads the clipboard there. Used on a desktop PC |
 | macOS | CI installs it on a real macOS and reads the clipboard there. **Nobody has used it on a desktop yet** |
 
 Reports are very welcome, above all from Windows and macOS. A test also pastes into the latest Claude Code and Codex every week, so
