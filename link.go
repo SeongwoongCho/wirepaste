@@ -58,6 +58,12 @@ func (l *Link) get() Target {
 	return l.target
 }
 
+func (l *Link) connected() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.state == "connected"
+}
+
 func (l *Link) set(state string, err *sshError) {
 	l.mu.Lock()
 	changed := l.state != state
@@ -72,6 +78,17 @@ func (l *Link) set(state string, err *sshError) {
 	} else if changed {
 		log.Println(name, state)
 	}
+	if changed {
+		desktopChanged()
+	}
+}
+
+// reconnect does not wait for the next try, and makes a working connection anew.
+func (l *Link) reconnect() {
+	select {
+	case l.again <- struct{}{}:
+	default:
+	}
 }
 
 func (l *Link) arrived() {
@@ -83,7 +100,7 @@ func (l *Link) arrived() {
 func (l *Link) loop(ctx context.Context) {
 	defer close(l.done)
 	for fails := 0; ; {
-		begin := time.Now()
+		begin, repaired := time.Now(), false
 		connected, err := l.connect(ctx)
 		if !connected && err.missing() && l.get().Container == "" {
 			// Somebody deleted it on the server. Only the user may put it back. A container is different: it is
@@ -94,7 +111,7 @@ func (l *Link) loop(ctx context.Context) {
 			if e := l.repair(ctx); e != nil {
 				err = e
 			} else {
-				err = &sshError{Code: "network"} // installed again; connect to it
+				err, repaired = &sshError{Code: "network"}, true // installed again; connect to it
 			}
 		}
 		if ctx.Err() != nil {
@@ -108,7 +125,7 @@ func (l *Link) loop(ctx context.Context) {
 		if connected && time.Since(begin) > time.Minute {
 			fails = 0
 		}
-		if fails++; connected {
+		if fails++; connected || repaired {
 			l.set("connecting", err)
 		} else {
 			l.set("error", err)
@@ -271,7 +288,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 		switch {
 		case verb == "READY" && !connected:
 			tooSlow.Stop()
-			if n < wire.AgentVersion {
+			if n < wire.AgentVersion || t.Bound != serverKey() { // the second one: the user has chosen another key
 				outcome = &sshError{Code: "old"}
 				break
 			}

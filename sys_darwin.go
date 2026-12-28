@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const bundleID = "io.github.seongwoongcho.wirepaste"
+const (
+	bundleID   = "io.github.seongwoongcho.wirepaste"
+	defaultKey = "alt+v"
+)
 
 func bundle() string       { return filepath.Join(homeDir(), "Applications", "wirepaste.app") }
 func installedExe() string { return filepath.Join(bundle(), "Contents", "MacOS", exeName) }

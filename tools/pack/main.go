@@ -1,8 +1,9 @@
-// pack compresses the program for the server and turns the plain binaries into the downloads: a tar.gz per Linux
-// architecture and one universal .app for macOS. The same input always gives the same bytes, on every system, so
+// pack compresses the program for the server, makes the icon and the version of the Windows app, and turns the plain
+// binaries into the downloads: a tar.gz per Linux architecture and one universal .app for macOS. The same input always gives the same bytes, on every system, so
 // anybody can check a release.
 //
 //	pack agent <binary> <gz file>
+//	pack resources <version> <object file>
 //	pack downloads <version> <dist> <folder with linux-amd64, linux-arm64, mac-amd64, mac-arm64>
 package main
 
@@ -27,6 +28,10 @@ func main() {
 		check(err)
 		check(z.Close())
 		check(os.WriteFile(os.Args[3], b.Bytes(), 0o644))
+		return
+	}
+	if os.Args[1] == "resources" {
+		check(os.WriteFile(os.Args[3], resources(os.Args[2]), 0o644))
 		return
 	}
 	version, dist, from := os.Args[2], os.Args[3], os.Args[4]

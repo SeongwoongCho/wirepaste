@@ -35,6 +35,7 @@ type Target struct {
 	Container string `json:"container,omitempty"`
 	User      string `json:"user,omitempty"`  // inside the container
 	Agent     string `json:"agent,omitempty"` // path of our wl-paste
+	Bound     string `json:"bound,omitempty"` // the paste key that Claude Code has learned there, see serverKey
 }
 
 var (
@@ -315,10 +316,7 @@ func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []s
 	if err != nil {
 		return nil, err
 	}
-	var how []string
-	if pasteKey == "Alt+V" {
-		how = append(how, "altv")
-	}
+	key, how := serverKey(), bindOptions(t.Bound)
 	if codex {
 		how = append(how, "codex")
 	}
@@ -344,14 +342,18 @@ func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []s
 	case res.Foreign != "":
 		return nil, &sshError{Code: "foreign", Detail: res.Foreign}
 	}
-	t.Agent = res.Agent
+	t.Agent, t.Bound = res.Agent, key
 	return res.Warnings, nil
 }
 
 // uninstall removes our wl-paste from the server, unless another computer still uses it. mine means that this
 // computer is connected to the same account by another address too.
 func (t Target) uninstall(ctx context.Context, id string) (mine bool, err error) {
-	out, err := t.run(ctx, t.agent("uninstall", id), call{limit: 30 * time.Second})
+	args := []string{"uninstall", id}
+	if t.Bound != altV && okPasteKey(t.Bound, "") {
+		args = append(args, "drop="+t.Bound)
+	}
+	out, err := t.run(ctx, t.agent(args...), call{limit: 30 * time.Second})
 	var e *sshError
 	if errors.As(err, &e) && (e.Exit == 127 || t.Container != "" && e.missing()) {
 		return false, nil // gone already

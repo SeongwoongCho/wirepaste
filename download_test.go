@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,22 @@ func TestDownload(t *testing.T) {
 	}
 	if !exists(installedExe()) {
 		t.Error("it did not install itself at", installedExe())
+	}
+	if runtime.GOOS == "windows" { // it has a window of its own, and the page has to appear there
+		for i := 0; ; i++ {
+			data, _ := os.ReadFile(logFile())
+			if strings.Contains(string(data), "the page is open") {
+				break
+			}
+			if i == 80 || strings.Contains(string(data), "stays empty") {
+				t.Fatalf("no page in the window:\n%s", data)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		about, err := exec.Command("powershell", "-NoProfile", "-Command", "$v = (Get-Item '"+installedExe()+"').VersionInfo; $v.FileDescription + ' ' + $v.ProductVersion").Output()
+		if want := "wirepaste " + strings.TrimPrefix(os.Getenv("WIREPASTE_VERSION"), "v"); err != nil || strings.TrimSpace(string(about)) != want {
+			t.Errorf("Windows calls it %q, want %q; %v", about, want, err)
+		}
 	}
 	call := func(action string) (map[string]any, error) {
 		var in instance
@@ -51,7 +68,7 @@ func TestDownload(t *testing.T) {
 		t.Error(out, err)
 	}
 	for i := 0; exists(installedExe()) || exists(appDir()); i++ {
-		if i == 30 {
+		if i == 60 {
 			t.Fatal("still there:", installedExe(), exists(installedExe()), appDir(), exists(appDir()))
 		}
 		time.Sleep(500 * time.Millisecond)

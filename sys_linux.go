@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const defaultKey = "ctrl+v"
+
 func installedExe() string { return filepath.Join(homeDir(), ".local", "bin", exeName) }
 
 func place(self, exe string) error {

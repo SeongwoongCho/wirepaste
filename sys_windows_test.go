@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func powershell(t *testing.T, script string) string {
@@ -73,6 +75,34 @@ func samePixels(t *testing.T, name string, got, want []byte) {
 				t.Fatalf("%s: pixel %d,%d differs", name, x, y)
 			}
 		}
+	}
+}
+
+func TestPressAltV(t *testing.T) {
+	for _, c := range []struct {
+		ctrl, alt, shift bool
+		want             string
+	}{
+		{true, false, false, "[-17 18 86 -86 -18 17]"},
+		{true, false, true, "[-17 -16 18 86 -86 -18 17 16]"},
+		{true, true, false, "[-17 86 -86 17]"}, // Alt stays down: letting go of it alone would open a menu
+		{false, true, false, "[86 -86]"},
+		{false, false, false, "[18 86 -86 -18]"},
+	} {
+		if got := fmt.Sprint(pressAltV(c.ctrl, c.alt, c.shift)); got != c.want {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+	for key, want := range map[string][2]uintptr{"ctrl+v": {'V', 2}, "ctrl+alt+shift+7": {'7', 7}, "f9": {0x78, 0}, "shift+f12": {0x7B, 4}, "alt+f": {'F', 1}} {
+		if code, modifiers := virtualKey(key); code != want[0] || modifiers != want[1] {
+			t.Errorf("%s: %x %x", key, code, modifiers)
+		}
+	}
+	if size := unsafe.Sizeof(keyEvent{}); size != 40 {
+		t.Error("INPUT has 40 bytes, not", size)
+	}
+	if size := unsafe.Sizeof(notifyIconData{}); size != 976 {
+		t.Error("NOTIFYICONDATAW has 976 bytes, not", size)
 	}
 }
 

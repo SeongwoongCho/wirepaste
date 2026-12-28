@@ -25,10 +25,12 @@ Get the file for your computer from the [latest release](https://github.com/Seon
 | macOS 13+ | `wirepaste-mac.zip` | **Preview.** Not signed yet: **System Settings → Privacy & Security → Open Anyway** |
 
 Type what you type after `ssh`, for example `me@gpu-box` or `-p 2222 -i key.pem ubuntu@10.0.0.5`, and press **Connect**.
-Then copy a screenshot or an image file, and in Claude Code or Codex press **Alt+V** (Windows) or **Ctrl+V** (macOS, Linux).
+Then copy a screenshot or an image file, and in Claude Code or Codex press **Ctrl+V** (Windows, Linux) or **Option+V** (macOS,
+where Ctrl+V works too). **Settings** in the window has other keys.
 
 You can close the window. wirepaste starts when you log in and reconnects by itself. Open it again to add a server, test a
-connection or uninstall. The server has to run Linux on x86-64 or ARM64. Containers on it can be picked in the window.
+connection, update or uninstall. On Windows it also has an icon next to the clock, and you can pin it to the taskbar. The server
+has to run Linux on x86-64 or ARM64. Containers on it can be picked in the window.
 
 ## How it compares
 
@@ -67,6 +69,11 @@ Codex does not run a program for this. It reads the clipboard of a Wayland deskt
 has a clipboard and nothing else. A line in `~/.codex/.env` (`WAYLAND_DISPLAY`) tells Codex where it is, and an entry in its
 `config.toml` empties that variable for the commands Codex runs.
 
+Windows Terminal keeps Ctrl+V for itself and has nothing to paste when there is only an image. So on Windows the app takes the key at
+that moment and presses Alt+V in its place, which Claude Code on the server has learned and Codex knows. It does this only while a
+terminal is in front, a server is connected and the clipboard holds an image without text. It asks Windows for this one key and does
+not see any other.
+
 If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
 cannot tell them apart, for example behind one router, it asks the one you came to last.
 
@@ -79,6 +86,7 @@ not only when you paste.** Connect only to servers you trust.
 - If your ssh logs in without a question, that is all the app needs. Otherwise it makes its own key, kept in its settings folder. You let it in
   with your password or passphrase, which is used once and never stored, or by running one line on the server yourself. That key can log in as you.
 - Your ssh agent is not forwarded, even if your ssh config says so.
+- The app looks for a new version only when you press **Check for updates**.
 - **Uninstall** in the window removes everything from your computer and your servers, except an Alt+V line in Claude Code's
   `keybindings.json` and the servers you approved in `known_hosts`.
 
@@ -98,6 +106,10 @@ that a change there is noticed early.
 **Limits**
 
 - The clipboard has to hold one image, or one PNG, JPEG or GIF file.
+- On Windows, Ctrl+V works in Windows Terminal, the usual console and terminals that pass it on. In others, such as the one in VS
+  Code, and in a terminal that runs as administrator, press Alt+V.
+- On macOS, Option+V reaches Codex only if your terminal uses Option as the Alt or Meta key. Ctrl+V always does. Codex knows no other
+  keys than these two.
 - On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
 - Claude Code or Codex has to run on the server you connected, not on another one behind it.
 - Codex installed later? Connect the server once more in the window.

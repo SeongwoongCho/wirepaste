@@ -3,7 +3,10 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -273,7 +276,7 @@ func (l *lab) wants(what, from string, image []byte) {
 	}
 }
 
-func files(dir string) string {
+func listing(dir string) string {
 	var list []string
 	filepath.Walk(dir, func(p string, st os.FileInfo, err error) error {
 		if err == nil && !st.IsDir() {
@@ -290,7 +293,7 @@ func TestE2E(t *testing.T) {
 	os.MkdirAll(filepath.Join(l.server, ".local", "bin"), 0o755)
 	laptop, desktop := l.newComputer("laptop", "127.0.0.2", ""), l.newComputer("desktop", "127.0.0.3", "")
 	keys := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys"))))
-	before, atHome := files(l.server), files(laptop.home)
+	before, atHome := listing(l.server), listing(laptop.home)
 
 	// ---- first start and setup
 	out := laptop.start()
@@ -417,7 +420,7 @@ func TestE2E(t *testing.T) {
 	if left := laptop.ok("uninstall", nil)["left"].([]any); len(left) != 0 {
 		t.Error("left:", left)
 	}
-	if got := files(l.server); got != before {
+	if got := listing(l.server); got != before {
 		t.Errorf("on the server:\n%s\nbefore:\n%s", got, before)
 	}
 	if got := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys")))); got != keys {
@@ -425,7 +428,7 @@ func TestE2E(t *testing.T) {
 	}
 	want := strings.Replace(atHome, "/.ssh/id_ed25519.pub", "/.ssh/id_ed25519.pub\n/.ssh/known_hosts", 1)
 	os.Remove(filepath.Join(laptop.home, "clipboard.png"))
-	if got := files(laptop.home); got != want {
+	if got := listing(laptop.home); got != want {
 		t.Errorf("on the laptop:\n%s\nwant:\n%s", got, want)
 	}
 }
@@ -511,6 +514,100 @@ func TestE2EUpdate(t *testing.T) {
 	}
 }
 
+// The button in the window: the app fetches a newer release, and that one takes its place.
+func TestE2EUpdateButton(t *testing.T) {
+	l := newLab(t)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	var files, releases *httptest.Server
+	build := func(version string) []byte {
+		if out, err := exec.Command("go", "build", "-ldflags", "-X main.version="+version+" -X main.releases="+releases.URL, "-o", l.exe, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%s", out)
+		}
+		return must(os.ReadFile(l.exe))
+	}
+	var pack bytes.Buffer
+	digest := "sha256:0000"
+	files = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(pack.Bytes()) }))
+	releases = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(object{"tag_name": "v0.2.0", "assets": []object{
+			{"name": "SHA256SUMS", "browser_download_url": files.URL}, {"name": downloadName(), "browser_download_url": files.URL, "digest": digest}}})
+	}))
+	t.Cleanup(files.Close)
+	t.Cleanup(releases.Close)
+	program := build("v0.2.0")
+	z := gzip.NewWriter(&pack)
+	a := tar.NewWriter(z)
+	a.WriteHeader(&tar.Header{Name: "wirepaste", Mode: 0o755, Size: int64(len(program)), Typeflag: tar.TypeReg})
+	a.Write(program)
+	a.Close()
+	z.Close()
+	build("v0.1.0")
+	pc.start()
+	pc.connect()
+	if r := pc.ok("latest", nil); r["version"] != "v0.2.0" || r["newer"] != true {
+		t.Error(r)
+	}
+	if _, e := pc.api("update", nil); e == nil || !strings.Contains(e.Detail, "damaged") {
+		t.Error("took a damaged download:", e)
+	}
+	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(pack.Bytes()))
+	pc.ok("update", nil)
+	l.until("the new version runs and is connected", func() bool {
+		pc.load()
+		state, _ := pc.api("state", nil)
+		return state["version"] == "v0.2.0" && pc.link()["state"] == "connected"
+	})
+	if r := pc.ok("latest", nil); r["newer"] != false {
+		t.Error("still offers it:", r)
+	}
+	if left := pc.ok("uninstall", nil)["left"].([]any); len(left) != 0 {
+		t.Error("left:", left)
+	}
+	if got := listing(pc.home); strings.Contains(got, "wirepaste") {
+		t.Errorf("left behind:\n%s", got)
+	}
+}
+
+// Another paste key goes to the servers that are connected, and the one before does not stay there.
+func TestE2EPasteKey(t *testing.T) {
+	l := newLab(t)
+	os.MkdirAll(filepath.Join(l.server, ".claude"), 0o755)
+	bindings := filepath.Join(l.server, ".claude", "keybindings.json")
+	const mine = `{"bindings":[{"context":"Chat","bindings":{"ctrl+e":"chat:externalEditor"}}]}`
+	l.write(bindings, mine, 0o600)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	pc.start()
+	pc.connect()
+	image := pc.copy(20)
+	file := func() string { data, _ := os.ReadFile(bindings); return string(data) }
+	if file() != mine {
+		t.Error("Ctrl+V needs no change:", file())
+	}
+	for _, key := range []string{"ctrl+c", "ctrl+shift+v", "f8", "v", "ctrl+v; rm", "Alt+V"} {
+		if _, e := pc.api("settings", object{"settings": object{"pasteKey": key}}); e == nil || e.Code != "key" {
+			t.Errorf("accepted %q", key)
+		}
+	}
+	for _, key := range []string{"alt+p", "ctrl+g"} {
+		pc.ok("settings", object{"settings": object{"pasteKey": key}})
+		l.until("Claude Code knows "+key, func() bool { return strings.Contains(file(), `"`+key+`": "chat:imagePaste"`) })
+		pc.connected()
+		l.wants("after a change to "+key, "127.0.0.2", image)
+	}
+	if strings.Contains(file(), "alt+p") {
+		t.Error("the key before is still there:", file())
+	}
+	if got := pc.ok("state", nil)["key"]; got != "ctrl+g" {
+		t.Error("the window says", got)
+	}
+	if left := pc.ok("uninstall", nil)["left"].([]any); len(left) != 0 {
+		t.Error("left:", left)
+	}
+	if file() != mine {
+		t.Error("not as it was before:", file())
+	}
+}
+
 // Two windows add the same server at the same moment, while an image is on its way.
 func TestE2ETwoWindows(t *testing.T) {
 	l := newLab(t)
@@ -542,7 +639,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	l := newLab(t)
 	theirs := l.write(filepath.Join(l.server, ".local", "bin", "wl-paste"), "#!/bin/sh\necho another tool\n", 0o755)
 	pc := l.newComputer("pc", "127.0.0.2", "open sesame")
-	before := files(l.server)
+	before := listing(l.server)
 	keys := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys"))))
 	pc.start()
 	_, e := pc.api("probe", object{"address": "lab"})
@@ -579,7 +676,7 @@ func lockedKeyAndForeignTool(t *testing.T, byHand bool) {
 	if data, _ := os.ReadFile(theirs); !strings.Contains(string(data), "another tool") {
 		t.Error("the other tool was not put back")
 	}
-	if got := files(l.server); got != before {
+	if got := listing(l.server); got != before {
 		t.Errorf("on the server:\n%s\nbefore:\n%s", got, before)
 	}
 	if got := string(must(os.ReadFile(filepath.Join(l.server, ".ssh", "authorized_keys")))); strings.TrimSpace(got) != strings.TrimSpace(keys) {
@@ -742,6 +839,12 @@ func TestE2EClaude(t *testing.T) {
 	pc.copy(70)
 	w.keys("C-v")
 	l.until("the image is attached", func() bool { return w.shows("[Image #1]") })
+	pc.ok("settings", object{"settings": object{"pasteKey": "alt+v"}})
+	l.until("Alt+V works in the same session", func() bool {
+		w.keys("M-v")
+		time.Sleep(time.Second)
+		return w.shows("[Image #2]")
+	})
 }
 
 func TestE2ECodex(t *testing.T) {

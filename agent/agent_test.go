@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -17,7 +18,7 @@ import (
 	"time"
 )
 
-func TestWithAltV(t *testing.T) {
+func TestWithKey(t *testing.T) {
 	const key = `"alt+v": "chat:imagePaste"`
 	for name, c := range map[string]struct{ in, want, warning string }{
 		"empty object":  {`{}`, `{"bindings": [{ "context": "Chat", "bindings": { ` + key + ` } }]}`, ""},
@@ -29,40 +30,98 @@ func TestWithAltV(t *testing.T) {
 			"{\n  \"bindings\": [\n    {\n      \"context\": \"Chat\",\n      \"bindings\": {\n        \"z\": \"1\",\n        \"a\": \"<2>\"\n      }\n    }\n  ]\n}\n",
 			"{\n  \"bindings\": [\n    {\n      \"context\": \"Chat\",\n      \"bindings\": {\n        " + key + ",\n        \"z\": \"1\",\n        \"a\": \"<2>\"\n      }\n    }\n  ]\n}\n", ""},
 		"already there":        {`{"bindings":[{"context":"Chat","bindings":{"alt+v":"chat:imagePaste"}}]}`, "", ""},
-		"used for another job": {`{"bindings":[{"context":"Chat","bindings":{"alt+v":"chat:cancel"}}]}`, "", "altv"},
-		"second chat block":    {`{"bindings":[{"context":"Chat","bindings":{}},{"context":"Chat","bindings":{"alt+v":null}}]}`, "", "altv"},
+		"used for another job": {`{"bindings":[{"context":"Chat","bindings":{"alt+v":"chat:cancel"}}]}`, "", "taken alt+v"},
+		"second chat block":    {`{"bindings":[{"context":"Chat","bindings":{}},{"context":"Chat","bindings":{"alt+v":null}}]}`, "", "taken alt+v"},
 		"null":                 {`null`, "", "keybindings"},
 		"list is null":         {`{"bindings":null}`, "", "keybindings"},
 		"not json":             {`{ // comment`, "", "keybindings"},
 		"list of numbers":      {`{"bindings":[1]}`, `{"bindings":[{ "context": "Chat", "bindings": { ` + key + ` } },1]}`, ""},
 		"chat without keys":    {`{"bindings":[{"context":"Chat"}]}`, "", "keybindings"},
 	} {
-		got, warning := withAltV([]byte(c.in))
+		got, warning := withKey([]byte(c.in), "alt+v")
 		if string(got) != c.want || warning != c.warning {
 			t.Errorf("%s:\n got %q %q\nwant %q %q", name, got, warning, c.want, c.warning)
 		}
 		if got != nil {
-			if again, w := withAltV(got); again != nil || w != "" {
+			if again, w := withKey(got, "alt+v"); again != nil || w != "" {
 				t.Errorf("%s: a second run changes it again: %q %q", name, again, w)
 			}
 		}
 	}
 }
 
-func FuzzWithAltV(f *testing.F) {
+func TestWithoutKey(t *testing.T) {
+	const line = `"ctrl+g": "chat:imagePaste"`
+	for name, before := range map[string]string{
+		"nothing yet":  "{}",
+		"other fields": `{ "$schema": "x" }`,
+		"empty chat":   `{"bindings":[{"context":"Chat","bindings":{}}]}`,
+		"other keys":   "{\n  \"bindings\": [\n    { \"context\": \"Chat\", \"bindings\": {\n      \"a\": \"1\",\n      \"b\": null\n    } }\n  ]\n}\n",
+		"twice":        `{"bindings":[{"context":"Chat","bindings":{"a":"1"}},{"context":"Chat","bindings":{"a":"1"}}]}`,
+		"other place":  `{"note":{"context":"Chat","bindings":{"a":"1"}},"bindings":[{"context":"Chat","bindings":{"a":"1"}}]}`,
+	} {
+		with, _ := withKey([]byte(before), "ctrl+g")
+		without := withoutKey(with, "ctrl+g")
+		if strings.Contains(string(without), "ctrl+g") || withoutKey(without, "ctrl+g") != nil || !json.Valid(without) {
+			t.Errorf("%s: %s", name, without)
+		}
+		if strings.Contains(before, "Chat") && string(without) != before {
+			t.Errorf("%s:\n got %q\nwant %q", name, without, before)
+		}
+	}
+	for name, in := range map[string]string{
+		"not there":     `{"bindings":[{"context":"Chat","bindings":{"alt+v":"chat:imagePaste"}}]}`,
+		"another job":   `{"bindings":[{"context":"Chat","bindings":{"ctrl+g":"chat:externalEditor"}}]}`,
+		"other context": `{"bindings":[{"context":"Global","bindings":{` + line + `}}]}`,
+		"moved":         `{"bindings":[{"context":"Chat","bindings":{"a":"1",` + line + `}}]}`,
+		"not json":      `{ // ` + line,
+	} {
+		if got := withoutKey([]byte(in), "ctrl+g"); got != nil {
+			t.Errorf("%s: changed to %s", name, got)
+		}
+	}
+}
+
+func TestChangingTheKey(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "keybindings.json")
+	bind(file, "alt+v")
+	bind(file, optionV)
+	unbind(file, []string{"drop=alt+x"}) // was never there
+	bind(file, "ctrl+g")
+	unbind(file, []string{"drop=ctrl+g", "key=alt+p"})
+	bind(file, "alt+p")
+	var got struct {
+		Bindings []struct{ Bindings map[string]string }
+	}
+	data, _ := os.ReadFile(file)
+	if err := json.Unmarshal(data, &got); err != nil || len(got.Bindings) != 1 {
+		t.Fatalf("%v: %s", err, data)
+	}
+	want := map[string]string{"alt+v": "chat:imagePaste", "√": "chat:imagePaste", "alt+p": "chat:imagePaste"}
+	if fmt.Sprint(got.Bindings[0].Bindings) != fmt.Sprint(want) {
+		t.Errorf("%s", data)
+	}
+}
+
+func FuzzWithKey(f *testing.F) {
 	f.Add(`{"bindings":[{"context":"Chat","bindings":{"a":"b"}}]}`)
 	f.Add(`{"a":{"bindings":[]},"bindings":[{"context":"Chat","bindings":{}}]}`)
 	f.Fuzz(func(t *testing.T, in string) {
-		withAltV([]byte(in)) // must not panic; bindAltV checks the result
+		if with, _ := withKey([]byte(in), "ctrl+g"); with != nil { // must not panic; edit checks the result
+			withoutKey(with, "ctrl+g")
+		}
+		if without := withoutKey([]byte(in), "a"); without != nil && !json.Valid(without) {
+			t.Errorf("%q became %q", in, without)
+		}
 	})
 }
 
-func TestBindAltVKeepsLinkAndMode(t *testing.T) {
+func TestBindKeepsLinkAndMode(t *testing.T) {
 	dir := t.TempDir()
 	real, link := filepath.Join(dir, "dotfiles.json"), filepath.Join(dir, "keybindings.json")
 	os.WriteFile(real, []byte("{}"), 0o600)
 	os.Symlink(real, link)
-	if w := bindAltV(link); w != "" {
+	if w := bind(link, "alt+v"); w != "" {
 		t.Fatal(w)
 	}
 	st, _ := os.Lstat(link)

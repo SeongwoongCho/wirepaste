@@ -9,10 +9,15 @@ import (
 	"syscall"
 )
 
-const (
-	pasteKey = "Ctrl+V"
-	exeName  = "wirepaste"
-)
+const exeName = "wirepaste"
+
+// The window is a page in the browser here, and there is no icon next to the clock.
+func startDesktop(*app)      {}
+func desktopChanged()        {}
+func showWindow(string) bool { return false }
+func closeDesktop()          {}
+func leave(bool)             {}
+func passFocus()             {}
 
 func appDir() string {
 	d, _ := os.UserConfigDir()

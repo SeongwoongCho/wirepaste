@@ -24,10 +24,10 @@ The key has the `restrict` option but no passphrase, because the app has to conn
 | Your computer | The app and its settings in your user folder, a start-at-login entry while at least one server is set up, a menu entry, and the servers you approve in `~/.ssh/known_hosts` |
 | The server | One file, `wl-paste`, in `~/.local/bin` or next to `claude` in your home folder, and sockets in `~/.cache/wirepaste`. The line with the app's key in `authorized_keys`, if it was needed. Another tool's `wl-paste` is renamed only if you agree |
 | For root, or in a container | `/usr/local/bin/wl-paste` instead, if no folder below the home folder is in `PATH`. Only root can run it |
-| Claude Code | From Windows only: one Alt+V line in `keybindings.json` |
+| Claude Code | From Windows and macOS: one Alt+V line in `keybindings.json`, and from macOS one for `√`, which Option+V types in many terminals. If you choose another key on macOS or Linux, a line for that one |
 | Codex, if it is there | In its settings folder, usually `~/.codex`: `WAYLAND_DISPLAY` in `.env`, and in `config.toml` an entry that empties it for the commands Codex runs. In a container also an empty `SSH_TTY` in `.env`, so that Codex copies text through the terminal. All of these lines end with `# wirepaste`. If a file is written in a way that is not safe to change, it is left alone and the window says so |
 
-**Uninstall** takes all of it back, except the Alt+V line and `known_hosts`. If a server cannot be reached, the window lists what to
+**Uninstall** takes all of it back, except the lines for Alt+V and `√`, and `known_hosts`. If a server cannot be reached, the window lists what to
 delete there by hand.
 
 ## How it protects you
@@ -41,6 +41,9 @@ delete there by hand.
   the log of the server's administrator.
 - The hidden connection turns off agent, X11 and port forwarding, and `LocalCommand`, whatever your ssh config says.
 - Refused logins are repeated only after minutes, so that the app does not hammer the server.
-- There is no telemetry and no update check. The app talks to your ssh servers and to nothing else.
+- There is no telemetry. The app talks to your ssh servers, and to GitHub only when you press **Check for updates** or **Update now**.
+  An update comes from the releases of this repository over https, and is started only if it has the SHA-256 that GitHub states for it.
+- On Windows the app takes over the paste key while a terminal is in front, a server is connected and an image is in the clipboard. It
+  registers this one key with `RegisterHotKey`. There is no keyboard hook, so it cannot see what you type.
 
 Tests for most of these points are in [`unit_test.go`](unit_test.go) and [`e2e_test.go`](e2e_test.go).

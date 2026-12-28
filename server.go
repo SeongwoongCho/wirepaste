@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,11 +30,14 @@ type config struct {
 	Computer string   `json:"computer"` // a random name for this computer, see Link.id
 	Targets  []Target `json:"targets"`
 	KeyHosts []Target `json:"keyHosts,omitempty"` // servers that hold this app's own key, or may hold it
+	Settings settings `json:"settings"`
 }
 
 type app struct {
 	addr  string
 	token string
+
+	looked atomic.Int64 // when a page has last asked for the state
 
 	work sync.Mutex // held while something changes on a server, so that Uninstall finds everything
 
@@ -42,6 +46,7 @@ type app struct {
 	computer string
 	links    []*Link
 	keyHosts []Target
+	settings settings
 	codes    map[string]time.Time // one-time codes that let a browser window in
 	pending  map[string]string    // fingerprints on display, and the known_hosts lines they stand for
 	problem  string               // the settings could not be saved
@@ -58,36 +63,41 @@ func random(n int) string {
 	return hex.EncodeToString(b)
 }
 
+// opened is the answer to "window".
+type opened struct {
+	URL   string `json:"url"`   // for a browser
+	Shown bool   `json:"shown"` // the app has a window of its own, and it is open now
+}
+
 // askRunning talks to the copy of this program that is already running, if any.
-func askRunning(action string) (url string, err error) {
+func askRunning(action string) (out opened, err error) {
 	data, err := os.ReadFile(instanceFile())
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	var in instance
 	if err := json.Unmarshal(data, &in); err != nil {
-		return "", err
+		return out, err
 	}
 	req, err := http.NewRequest("POST", "http://"+in.Addr+"/api/"+action, strings.NewReader("{}"))
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	req.Header.Set("X-Token", in.Token)
 	client := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	res, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	defer res.Body.Close()
-	var out struct{ URL string }
 	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 1<<16)).Decode(&out) != nil {
-		return "", errors.New(res.Status)
+		return out, errors.New(res.Status)
 	}
 	// After a crash another program may listen at the old address.
 	if action == "window" && !strings.HasPrefix(out.URL, "http://"+in.Addr+"/?code=") {
-		return "", errors.New("something else answered")
+		return out, errors.New("something else answered")
 	}
-	return out.URL, nil
+	return out, nil
 }
 
 // serve runs the app. With replace it takes over from a copy that is still running, for example in a desktop
@@ -123,7 +133,9 @@ func serve(replace bool) error {
 	if a.computer = c.Computer; len(a.computer) != 8 {
 		a.computer = random(4)
 	}
-	a.keyHosts = c.KeyHosts
+	a.keyHosts, a.settings = c.KeyHosts, c.Settings
+	chosenKey.Store(c.Settings.PasteKey)
+	startDesktop(a)
 	a.mu.Lock() // nothing is saved before the list is complete
 	for _, t := range c.Targets {
 		if t.valid() && len(t.ID) == 8 {
@@ -131,6 +143,11 @@ func serve(replace bool) error {
 		}
 	}
 	a.mu.Unlock()
+	time.AfterFunc(30*time.Second, func() { // what brought this version here is not needed any more
+		a.work.Lock()
+		defer a.work.Unlock()
+		os.RemoveAll(updateDir())
+	})
 	data, _ := json.Marshal(instance{a.addr, a.token})
 	if err := writeFile(instanceFile(), data, 0o600); err != nil {
 		return err
@@ -168,7 +185,7 @@ func (a *app) save() {
 	if a.gone {
 		return
 	}
-	c := config{Computer: a.computer, Targets: []Target{}, KeyHosts: a.keyHosts}
+	c := config{Computer: a.computer, Targets: []Target{}, KeyHosts: a.keyHosts, Settings: a.settings}
 	for _, l := range a.links {
 		c.Targets = append(c.Targets, l.get())
 	}
@@ -237,6 +254,8 @@ type request struct {
 	Refused bool   `json:"refused"` // add: probe found that docker does not talk to this user
 	Codex   bool   `json:"codex"`   // add: set up Codex although the server has a desktop of its own
 	ID      string `json:"id"`      // check, retry, remove
+
+	Settings settings `json:"settings"` // settings
 }
 
 type object = map[string]any
@@ -244,8 +263,15 @@ type object = map[string]any
 func (a *app) do(action string, req request) (any, error) {
 	ctx := context.Background()
 	t := req.Target
+	var update []byte
+	if action == "update" { // this can take a while, and must not keep anything else waiting
+		var err error
+		if update, err = newest(ctx); err != nil {
+			return nil, err
+		}
+	}
 	switch action {
-	case "login", "add", "remove", "uninstall":
+	case "login", "add", "remove", "uninstall", "update":
 		a.work.Lock()
 		defer a.work.Unlock()
 		a.mu.Lock()
@@ -257,9 +283,20 @@ func (a *app) do(action string, req request) (any, error) {
 	}
 	switch action {
 	case "state":
+		if a.looked.Swap(time.Now().UnixNano()) == 0 {
+			log.Println("the page is open")
+		}
 		return a.state(), nil
 	case "window":
-		return object{"url": a.windowURL()}, nil
+		url := a.windowURL()
+		return opened{url, showWindow(url)}, nil
+	case "settings":
+		return object{}, a.change(req.Settings)
+	case "latest":
+		r, err := latest(ctx)
+		return object{"version": r.Version, "newer": newer(r.Version, version), "comparable": numbers(version) != nil}, err
+	case "update":
+		return object{}, startUpdate(update)
 	case "probe":
 		t, problem := parseAddress(req.Address)
 		if problem != "" {
@@ -284,10 +321,7 @@ func (a *app) do(action string, req request) (any, error) {
 		}
 	case "retry":
 		if l := a.link(req.ID); l != nil {
-			select {
-			case l.again <- struct{}{}:
-			default:
-			}
+			l.reconnect()
 		}
 		return object{}, nil
 	case "remove":
@@ -300,6 +334,33 @@ func (a *app) do(action string, req request) (any, error) {
 		return object{"left": left}, nil
 	}
 	return nil, &sshError{Code: "input", Detail: action}
+}
+
+// change takes over what the user has set. Servers that have to learn another key are connected again.
+func (a *app) change(s settings) error {
+	if s.PasteKey != "" && !okPasteKey(s.PasteKey, runtime.GOOS) {
+		return &sshError{Code: "key", Detail: s.PasteKey}
+	}
+	before := serverKey()
+	a.mu.Lock()
+	a.settings = s
+	chosenKey.Store(s.PasteKey)
+	links := append([]*Link{}, a.links...)
+	a.mu.Unlock()
+	a.save()
+	desktopChanged()
+	for _, l := range links {
+		if serverKey() != before {
+			l.reconnect()
+		}
+	}
+	return nil
+}
+
+func (a *app) connected() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.ContainsFunc(a.links, (*Link).connected)
 }
 
 func (a *app) link(id string) *Link {
@@ -315,7 +376,7 @@ func (a *app) link(id string) *Link {
 
 func (a *app) state() object {
 	a.mu.Lock()
-	links, problem := append([]*Link{}, a.links...), a.problem
+	links, problem, s := append([]*Link{}, a.links...), a.problem, a.settings
 	a.mu.Unlock()
 	targets := []object{}
 	for _, l := range links {
@@ -331,7 +392,7 @@ func (a *app) state() object {
 		l.mu.Unlock()
 		targets = append(targets, o)
 	}
-	return object{"targets": targets, "hosts": sshHosts(), "pasteKey": pasteKey, "os": runtime.GOOS,
+	return object{"targets": targets, "hosts": sshHosts(), "key": pasteKey(), "settings": s, "os": runtime.GOOS,
 		"version": version, "missing": clipboardProblem(), "problem": problem}
 }
 
@@ -533,6 +594,7 @@ func (a *app) quit() {
 	for _, l := range links {
 		<-l.done
 	}
+	closeDesktop()
 	os.Remove(instanceFile())
 	os.Exit(0)
 }
@@ -573,9 +635,11 @@ func (a *app) uninstall(ctx context.Context) []leftover {
 	for _, f := range []string{configFile(), configFile() + ".damaged", versionFile(), instanceFile(), logFile(), filepath.Join(appDir(), "lock")} {
 		os.Remove(f)
 	}
+	os.RemoveAll(updateDir())
 	removeApp()
 	go func() {
 		time.Sleep(500 * time.Millisecond)
+		leave(len(left) > 0)
 		os.Exit(0)
 	}()
 	return left

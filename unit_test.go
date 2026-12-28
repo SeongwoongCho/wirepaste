@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"image"
@@ -10,6 +12,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -325,6 +328,53 @@ func TestWindowIsPrivate(t *testing.T) {
 		if strings.Contains(get("GET", a.addr, "/?code="+code, "").Body.String(), "TOKEN\"") {
 			t.Errorf("code %q gave the token away", code)
 		}
+	}
+}
+
+func TestPasteKeys(t *testing.T) {
+	for key, want := range map[string]string{ // the systems that take it
+		"ctrl+v": "windows linux", "alt+v": "windows linux", "alt+7": "windows linux", "ctrl+7": "windows", "ctrl+shift+v": "windows",
+		"ctrl+alt+shift+p": "windows", "f8": "windows", "shift+f12": "windows", "f13": "", "alt+f4": "", "ctrl+c": "", "ctrl+m": "",
+		"shift+v": "", "v": "", "": "", "Ctrl+V": "", "shift+ctrl+v": "", "alt+√": "", "ctrl+v ": "", "ctrl+v\n": "", "ctrl+f8": "windows",
+	} {
+		for _, system := range []string{"windows", "linux"} {
+			if got := okPasteKey(key, system); got != strings.Contains(want, system) {
+				t.Errorf("%q on %s: %v", key, system, got)
+			}
+		}
+	}
+}
+
+func TestUpdateRefuses(t *testing.T) {
+	defer func(v, r string) { version, releases = v, r }(version, releases)
+	version = "v0.1.0"
+	answer := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, answer) }))
+	defer server.Close()
+	releases = server.URL
+	asset := `{"name":"` + downloadName() + `","browser_download_url":"` + server.URL + `"`
+	for want, a := range map[string]string{
+		"newest version":  `{"tag_name":"v0.1.0","assets":[` + asset + `}]}`,
+		"not a version":   `{"tag_name":"nightly"}`,
+		"has no":          `{"tag_name":"v0.2.0","assets":[]}`,
+		"damaged":         `{"tag_name":"v0.2.0","assets":[` + asset + `,"digest":"sha256:00"}]}`,
+		"is damaged":      `{"tag_name":"v0.2.0","assets":[` + asset + `}]}`, // GitHub gave no digest
+		"invalid charact": `<html>`,
+	} {
+		answer = a
+		if _, err := newest(context.Background()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", want, err)
+		}
+	}
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	z.Create("../../outside")
+	z.Close()
+	if _, err := unpack("x.zip", b.Bytes(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "strange name") {
+		t.Error(err)
+	}
+	if _, err := unpack("x.zip", []byte("PK"), t.TempDir()); err == nil {
+		t.Error("unpacked nothing")
 	}
 }
 

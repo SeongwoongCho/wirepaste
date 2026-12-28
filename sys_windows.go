@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	pasteKey = "Alt+V"
-	exeName  = "wirepaste.exe"
-	runKey   = `Software\Microsoft\Windows\CurrentVersion\Run`
+	defaultKey = "ctrl+v"
+	exeName    = "wirepaste.exe"
+	runKey     = `Software\Microsoft\Windows\CurrentVersion\Run`
 )
 
 func appDir() string {
@@ -24,6 +24,7 @@ func appDir() string {
 }
 
 func installedExe() string { return filepath.Join(appDir(), exeName) }
+func webviewDir() string   { return filepath.Join(appDir(), "window") }
 
 func place(self, exe string) error {
 	data, err := os.ReadFile(self)
@@ -57,6 +58,7 @@ func sshTool(name string) string {
 	return name
 }
 
+// openURL is for computers without WebView2, see desktop_windows.go.
 func openURL(url string) error {
 	// Edge ships with Windows and can show the page as a plain window.
 	for _, base := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
@@ -111,6 +113,9 @@ func startMenuLink() string {
 // com is any COM object: a pointer to a table of functions.
 type com struct{ methods *[32]uintptr }
 
+// The next line keeps what the arguments point to alive and in its place during the call.
+//
+//go:uintptrescapes
 func (c *com) call(method int, args ...uintptr) error {
 	code, _, _ := syscall.SyscallN(c.methods[method], append([]uintptr{uintptr(unsafe.Pointer(c))}, args...)...)
 	if int32(code) < 0 {
@@ -159,12 +164,15 @@ func alert(text string) {
 	user32.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(msg)), uintptr(unsafe.Pointer(title)), 0x10)
 }
 
-func removeApp() {
-	os.Remove(startMenuLink())
-	// A running program cannot delete its own file. A hidden cmd does it when this one has ended.
+func removeApp() { os.Remove(startMenuLink()) }
+
+// deleteApp removes the rest. A running program cannot delete its own file, and WebView2 needs a moment to end. A hidden
+// cmd does it, and looks a second time.
+func deleteApp() {
 	cmd := exec.Command("cmd")
 	noWindow(cmd)
-	cmd.SysProcAttr.CmdLine = `cmd /c ping -n 4 127.0.0.1 >nul & del /q "` + installedExe() + `" "` + filepath.Join(appDir(), "lock") + `" & rmdir "` + appDir() + `"`
+	once := `ping -n 4 127.0.0.1 >nul & del /q "` + installedExe() + `" "` + filepath.Join(appDir(), "lock") + `" & rmdir /s /q "` + webviewDir() + `" & rmdir "` + appDir() + `"`
+	cmd.SysProcAttr.CmdLine = `cmd /c ` + once + ` & if exist "` + appDir() + `" (` + once + `)`
 	cmd.Dir = os.TempDir()
 	cmd.Start()
 }

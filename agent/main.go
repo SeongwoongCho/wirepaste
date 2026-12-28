@@ -70,7 +70,7 @@ func main() {
 	case "run":
 		err = run(connection(args), age(args))
 	case "install":
-		err = install(has(args, "altv"), has(args, "replace"), has(args, "container"), has(args, "codex"))
+		err = install(args)
 	case "check":
 		err = check(connection(args))
 	case "env": // started by shellEnv through the user's shell
@@ -82,7 +82,7 @@ func main() {
 	case "version":
 		report(wire.AgentVersion)
 	case "uninstall":
-		err = uninstall(connection(args))
+		err = uninstall(connection(args), args)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[2])
 	}
@@ -579,7 +579,7 @@ func elsewhere(except string) (n int) {
 	return n
 }
 
-func uninstall(id string) error {
+func uninstall(id string, args []string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -591,7 +591,9 @@ func uninstall(id string) error {
 	all := others(id) + elsewhere("")
 	res.Kept, res.Mine = all > 0, all > others(id[:8])+elsewhere(id[:8])
 	if !res.Kept {
-		forgetCodex(shellEnv(true)) // needs self
+		env := shellEnv(true) // needs self
+		forgetCodex(env)
+		unbind(keybindings(env), args)
 		if err := os.Remove(self); err != nil {
 			return err
 		}

@@ -84,7 +84,8 @@ func open() error {
 			return err
 		}
 	}
-	url, err := askRunning("window")
+	passFocus()
+	window, err := askRunning("window")
 	if err != nil {
 		cmd := exec.Command(exe, "--serve")
 		detach(cmd)
@@ -93,7 +94,7 @@ func open() error {
 		}
 		for i := 0; ; i++ {
 			time.Sleep(100 * time.Millisecond)
-			if url, err = askRunning("window"); err == nil {
+			if window, err = askRunning("window"); err == nil {
 				break
 			}
 			if i == 150 {
@@ -101,9 +102,12 @@ func open() error {
 			}
 		}
 	}
+	if window.Shown {
+		return nil
+	}
 	fmt.Println("The window is open in your browser. If it is not, open this address within a minute:")
-	fmt.Println(url)
-	return openURL(url)
+	fmt.Println(window.URL)
+	return openURL(window.URL)
 }
 
 func samePath(a, b string) bool {

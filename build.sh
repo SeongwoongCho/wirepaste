@@ -14,6 +14,7 @@ for arch in amd64 arm64; do
     go run ./tools/pack agent "$tmp/agent" agents/$arch.gz
 done
 [ "$version" != agents ] || exit 0
+go run ./tools/pack resources "$version" resources_windows_amd64.syso
 
 rm -rf dist; mkdir dist
 pids=

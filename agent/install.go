@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,7 +28,10 @@ type installed struct {
 	Warnings []string `json:"warnings"`
 }
 
-func install(altV, replace, container, anyway bool) error {
+// install takes "replace", "container" and "codex", and for Claude Code "key=<paste key>", "drop=<the one before>" and
+// "option" for a Mac.
+func install(args []string) error {
+	replace, container := has(args, "replace"), has(args, "container")
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -97,17 +101,20 @@ func install(altV, replace, container, anyway bool) error {
 		res.Warnings = append(res.Warnings, "noclaude")
 	}
 	if codex {
-		if w := setUpCodex(env, container, anyway); w != "" {
+		if w := setUpCodex(env, container, has(args, "codex")); w != "" {
 			res.Warnings = append(res.Warnings, w)
 		}
 	}
-	config := env.Config
-	if !filepath.IsAbs(config) {
-		config = filepath.Join(home(), ".claude")
-	}
-	if altV && (claude || exists(config) || !codex) { // nothing for those who only have Codex
-		if w := bindAltV(filepath.Join(config, "keybindings.json")); w != "" {
-			res.Warnings = append(res.Warnings, w)
+	keys := keybindings(env)
+	unbind(keys, args)
+	if claude || exists(filepath.Dir(keys)) || !codex { // nothing for those who only have Codex
+		if key := option(args, "key"); key != "" {
+			if w := bind(keys, key); w != "" {
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
+		if has(args, "option") {
+			bind(keys, optionV)
 		}
 	}
 	report(res)
@@ -295,37 +302,62 @@ func edit(file string, mode os.FileMode, failed string, change func([]byte) ([]b
 	return ""
 }
 
-// bindAltV adds alt+v to Claude Code's key bindings, because Windows Terminal keeps Ctrl+V for itself. Codex takes
-// both keys as it is.
-func bindAltV(file string) string {
+// optionV is what Option+V types on a Mac, unless the terminal is told to use that key as Alt.
+const optionV = "√"
+
+// option finds the value of "name=value".
+func option(args []string, name string) string {
+	for _, a := range args {
+		if value, ok := strings.CutPrefix(a, name+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+func keybindings(env environment) string {
+	config := env.Config
+	if !filepath.IsAbs(config) {
+		config = filepath.Join(home(), ".claude")
+	}
+	return filepath.Join(config, "keybindings.json")
+}
+
+// bind adds a paste key to Claude Code's key bindings. Codex takes Ctrl+V and Alt+V as it is, and no other key.
+func bind(file, key string) string {
 	return edit(file, 0o644, "keybindings", func(data []byte) ([]byte, string) {
 		if len(bytes.TrimSpace(data)) == 0 {
 			data = []byte("{}\n")
 		}
-		return withAltV(data)
+		return withKey(data, key)
 	})
 }
 
-// withAltV returns keybindings.json with the binding added and every other byte as it was, or nil if there is
-// nothing to add.
-func withAltV(data []byte) (changed []byte, warning string) {
-	const unreadable, taken = "keybindings", "altv"
-	const key = `"alt+v": "chat:imagePaste"`
-	const block = `{ "context": "Chat", "bindings": { ` + key + ` } }`
+// unbind takes back a key that bind has added before the user chose another one.
+func unbind(file string, args []string) {
+	if key := option(args, "drop"); key != "" {
+		edit(file, 0o644, "", func(data []byte) ([]byte, string) { return withoutKey(data, key), "" })
+	}
+}
+
+func pasteWith(key string) string { return `"` + key + `": "chat:imagePaste"` }
+
+// chatKeys finds the key bindings for the place where people write to Claude Code. blocks is the list of all of them, or
+// nil if there is none.
+func chatKeys(data []byte, each func(block, keys json.RawMessage, parsed map[string]any)) (blocks json.RawMessage, ok bool) {
 	var root map[string]json.RawMessage
 	if json.Unmarshal(data, &root) != nil || root == nil {
-		return nil, unreadable
+		return nil, false
 	}
-	list, ok := root["bindings"]
-	if !ok {
-		return insertFirst(data, `"bindings": [`+block+`]`, data), ""
+	blocks, some := root["bindings"]
+	if !some {
+		return nil, true
 	}
-	var blocks []json.RawMessage
-	if json.Unmarshal(list, &blocks) != nil || blocks == nil {
-		return nil, unreadable
+	var list []json.RawMessage
+	if json.Unmarshal(blocks, &list) != nil || list == nil {
+		return nil, false
 	}
-	var chat []json.RawMessage
-	for _, raw := range blocks {
+	for _, raw := range list {
 		var b struct {
 			Context  string
 			Bindings json.RawMessage
@@ -335,29 +367,72 @@ func withAltV(data []byte) (changed []byte, warning string) {
 		}
 		var keys map[string]any
 		if json.Unmarshal(b.Bindings, &keys) != nil || keys == nil {
-			return nil, unreadable
+			return nil, false
 		}
-		switch cur, bound := keys["alt+v"]; {
-		case bound && cur == "chat:imagePaste":
-			return nil, ""
-		case bound:
-			return nil, taken
-		}
-		chat = []json.RawMessage{raw, b.Bindings}
+		each(raw, b.Bindings, keys)
 	}
-	if chat == nil {
-		return insertFirst(data, block, data, list), ""
-	}
-	return insertFirst(data, key, data, list, chat[0], chat[1]), ""
+	return blocks, true
 }
 
-// insertFirst puts text at the start of the last JSON value in path. Each value is a verbatim part of the one
-// before it.
-func insertFirst(data []byte, text string, path ...json.RawMessage) []byte {
-	at := 0
+// withKey returns keybindings.json with the binding added and every other byte as it was, or nil if there is
+// nothing to add.
+func withKey(data []byte, key string) (changed []byte, warning string) {
+	block := `{ "context": "Chat", "bindings": { ` + pasteWith(key) + ` } }`
+	var chat []json.RawMessage
+	bound, taken := false, false
+	blocks, ok := chatKeys(data, func(raw, keys json.RawMessage, parsed map[string]any) {
+		if cur, is := parsed[key]; is && !bound && !taken {
+			bound, taken = cur == "chat:imagePaste", cur != "chat:imagePaste"
+		}
+		chat = []json.RawMessage{raw, keys}
+	})
+	switch {
+	case !ok:
+		return nil, "keybindings"
+	case bound:
+		return nil, ""
+	case taken:
+		return nil, "taken " + key
+	case blocks == nil:
+		return insertFirst(data, `"bindings": [`+block+`]`, data), ""
+	case chat == nil:
+		return insertFirst(data, block, data, blocks), ""
+	}
+	return insertFirst(data, pasteWith(key), data, blocks, chat[0], chat[1]), ""
+}
+
+// withoutKey returns keybindings.json without the line of withKey, or nil if it is not there.
+func withoutKey(data []byte, key string) []byte {
+	var found []json.RawMessage
+	var from, to int
+	line := regexp.MustCompile(regexp.QuoteMeta(pasteWith(key)) + `(,\s*)?`)
+	blocks, _ := chatKeys(data, func(raw, keys json.RawMessage, parsed map[string]any) {
+		if at := line.FindIndex(keys); at != nil && parsed[key] == "chat:imagePaste" {
+			found, from, to = []json.RawMessage{raw, keys}, at[0], at[1]
+		}
+	})
+	if found == nil {
+		return nil
+	}
+	start := offset(data, data, blocks, found[0], found[1])
+	changed := append(append([]byte{}, data[:start+from]...), data[start+to:]...)
+	if !json.Valid(changed) { // somebody has moved the line
+		return nil
+	}
+	return changed
+}
+
+// offset finds the last JSON value in path. Each value is a verbatim part of the one before it.
+func offset(data []byte, path ...json.RawMessage) (at int) {
 	for _, part := range path {
 		at += bytes.Index(data[at:], part)
 	}
+	return at
+}
+
+// insertFirst puts text at the start of the last JSON value in path.
+func insertFirst(data []byte, text string, path ...json.RawMessage) []byte {
+	at := offset(data, path...)
 	inner := path[len(path)-1]
 	open := bytes.IndexAny(inner, "{[") + 1
 	at += open
