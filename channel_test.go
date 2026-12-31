@@ -66,13 +66,14 @@ func TestAnswersMix(t *testing.T) {
 
 func TestAnswerStops(t *testing.T) {
 	c, lines, out, broken := newTestConn(t)
-	go io.WriteString(out, "\n"+wire.Mark+"\n"+piece("1", "one")+piece("1", strings.Repeat("x", 500_000))+piece("2", "two"))
 	stopped := make(chan string, 1)
-	go func() {
+	go func() { // as a server, it answers only what it has been asked
 		lines.Scan()
+		go io.WriteString(out, "\n"+wire.Mark+"\n"+piece("1", "one")+piece("1", strings.Repeat("x", 500_000)))
 		lines.Scan()
 		stopped <- lines.Text()
 		lines.Scan()
+		io.WriteString(out, piece("2", "two"))
 	}()
 	enough := errors.New("enough")
 	answered, err := c.ask(context.Background(), "open", "", func(r io.Reader) error {
