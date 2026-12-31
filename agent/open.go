@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,8 +22,8 @@ import (
 //
 //	Claude Code -> wirepaste-open or dbus-send -> unix socket -> "wl-paste --wirepaste run" -> ssh -> desktop app
 //
-// For a file only its name goes this way. The app then fetches it with "wl-paste --wirepaste read", over a connection
-// of its own, so that a big file does not keep a paste waiting.
+// For a file only its name goes this way. The app then fetches it over a second connection, see files.go, so that a big
+// file does not keep a paste waiting.
 
 const (
 	opener   = "wirepaste-open"
@@ -35,6 +34,12 @@ const (
 // ---- the two programs ----
 
 func openCommand(args []string) {
+	if len(args) > 0 && args[0] == "--clicked" { // from tmux, see click.go
+		if err := clicked(args[1:]); err != nil {
+			fatal(err)
+		}
+		return
+	}
 	if len(args) != 1 || args[0] == "" || args[0] == "--help" {
 		fatal("usage: " + opener + " <web address or file>")
 	}
@@ -89,7 +94,7 @@ var (
 	position = regexp.MustCompile(`:\d+(:\d+)?$`) // file.go:12:3
 )
 
-// fileToOpen returns the full path of a file, given as a path or as a file:// address.
+// fileToOpen returns the full path of a file, given as a path or as a file:// address. That of a folder ends with a slash.
 func fileToOpen(name string) (string, error) {
 	if u, err := url.Parse(name); err == nil && u.Scheme == "file" {
 		if host, _ := os.Hostname(); u.Host != "" && u.Host != "localhost" && u.Host != host {
@@ -103,6 +108,9 @@ func fileToOpen(name string) (string, error) {
 	}
 	if short := position.ReplaceAllString(p, ""); !exists(p) && exists(short) {
 		p = short
+	}
+	if st, err := os.Stat(p); err == nil && st.IsDir() {
+		return strings.TrimSuffix(p, "/") + "/", nil
 	}
 	f, err := openRegular(p)
 	if err != nil {
@@ -158,31 +166,6 @@ func (s session) without(key string) (kept session) {
 	return kept
 }
 
-// ---- read ----
-
-// read sends a file to the app: a line with its size, and then the file as it is.
-func read(args []string) error {
-	if len(args) == 0 {
-		return errors.New("a file name is missing")
-	}
-	name, err := base64.RawURLEncoding.DecodeString(args[0]) // no shell on the way can stumble over it
-	if err != nil {
-		return err
-	}
-	f, err := openRegular(string(name))
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	report(map[string]int64{"size": st.Size()})
-	_, err = io.CopyN(os.Stdout, f, st.Size()) // a log may grow meanwhile
-	return err
-}
-
 // ---- install ----
 
 func settingsFile(env environment) string {
@@ -192,6 +175,12 @@ func settingsFile(env environment) string {
 // setUpOpen puts the two links next to our wl-paste and tells Claude Code about the one for web pages. Sessions that
 // are open already notice both.
 func setUpOpen(dir string, env environment, claude bool) (warnings []string) {
+	defer func() {
+		bindClick(filepath.Join(dir, program), false) // an older one may look different
+		if bindClick(filepath.Join(dir, program), true) {
+			warnings = append(warnings, "openclick")
+		}
+	}()
 	for _, name := range []string{opener, dbusSend} {
 		p := filepath.Join(dir, name)
 		if to, _ := os.Readlink(p); to == program {
@@ -222,6 +211,7 @@ func forgetOpen(dir string, env environment) {
 			os.Remove(filepath.Join(dir, name))
 		}
 	}
+	bindClick(filepath.Join(dir, program), false) // at the end: a running connection binds it while the links are there
 }
 
 // member finds the value of a key in a JSON object: where it starts and ends, or zeros. ok is false if data is not an

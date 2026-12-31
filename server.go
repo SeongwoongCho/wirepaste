@@ -140,7 +140,7 @@ func serve(replace bool) error {
 	a.mu.Lock() // nothing is saved before the list is complete
 	for _, t := range c.Targets {
 		if t.valid() && len(t.ID) == 8 {
-			a.links = append(a.links, startLink(a.computer, t, nil, a.save))
+			a.links = append(a.links, startLink(a.computer, t, nil, a.save, a.showFiles))
 		}
 	}
 	a.mu.Unlock()
@@ -211,10 +211,11 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path == "/" {
+	html := map[string]string{"/": page, "/files": filesPage}[r.URL.Path]
+	if html != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		io.WriteString(w, strings.Replace(page, "{{TOKEN}}", a.redeem(r.URL.Query().Get("code"), r), 1))
+		io.WriteString(w, strings.Replace(html, "{{TOKEN}}", a.redeem(r.URL.Query().Get("code"), r), 1))
 		return
 	}
 	action, ok := strings.CutPrefix(r.URL.Path, "/api/")
@@ -231,19 +232,27 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if action == "list" {
+		a.list(w, r, req)
+		return
+	}
 	res, err := a.do(action, req)
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		var e *sshError
-		if !errors.As(err, &e) {
-			e = &sshError{Code: "local", Detail: err.Error()}
-		}
-		log.Println(action, e)
 		w.WriteHeader(http.StatusBadGateway)
-		json.NewEncoder(w).Encode(e)
+		json.NewEncoder(w).Encode(asError(action, err))
 		return
 	}
 	json.NewEncoder(w).Encode(res)
+}
+
+func asError(action string, err error) *sshError {
+	var e *sshError
+	if !errors.As(err, &e) {
+		e = &sshError{Code: "local", Detail: err.Error()}
+	}
+	log.Println(action, e)
+	return e
 }
 
 type request struct {
@@ -255,7 +264,8 @@ type request struct {
 	Replace bool   `json:"replace"` // add: move another tool's wl-paste aside
 	Refused bool   `json:"refused"` // add: probe found that docker does not talk to this user
 	Codex   bool   `json:"codex"`   // add: set up Codex although the server has a desktop of its own
-	ID      string `json:"id"`      // check, retry, remove
+	ID      string `json:"id"`      // check, retry, remove, files
+	Path    string `json:"path"`    // files: on the server
 
 	Settings settings `json:"settings"` // settings
 }
@@ -328,6 +338,8 @@ func (a *app) do(action string, req request) (any, error) {
 		return object{}, nil
 	case "remove":
 		return object{"left": a.remove(ctx, req.ID)}, nil
+	case "browse", "open", "save", "progress":
+		return a.files(action, req)
 	case "quit":
 		go a.quit()
 		return object{}, nil
@@ -503,7 +515,7 @@ func (a *app) add(ctx context.Context, t Target, replace, refused, codex bool) e
 		l.stop()
 	}
 	t.ID = random(4)
-	l := startLink(a.computer, t, warnings, a.save)
+	l := startLink(a.computer, t, warnings, a.save, a.showFiles)
 	a.mu.Lock()
 	a.links = append(a.links, l)
 	a.mu.Unlock()

@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wirepaste</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 11c0 16 20 16 20 0' fill='none' stroke='%23d9481f' stroke-width='5'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bench: #e8e5dc; --panel: #f6f4ee; --ink: #20231f; --soft: #666a60; --line: #c9c5b8;
+  --cable: #d9481f; --field: #fffefa; --mark: #f7dccf;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bench: #171a17; --panel: #212521; --ink: #eceae1; --soft: #a0a598; --line: #3c423b; --cable: #ff7a4d; --field: #191c19; --mark: #4a2c20; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; background: var(--bench); color: var(--ink);
+  font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, Pretendard, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans", "Noto Sans CJK KR", sans-serif;
+  word-break: keep-all; overflow-wrap: anywhere; }
+main { max-width: 980px; margin: 0 auto; padding: 0 20px 32px; }
+header { position: sticky; top: 0; z-index: 1; background: var(--bench); padding: 16px 0 10px; }
+.server { color: var(--soft); font-size: 13px; }
+.bar { display: flex; gap: 14px; align-items: baseline; margin-top: 2px; }
+#path { flex: 1; min-width: 0; font: 600 16px/1.6 "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+#filter { width: 180px; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--soft); border-radius: 5px; padding: 6px 10px; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+#path button:hover, .name:hover { color: var(--cable); text-decoration: underline; text-underline-offset: 3px; }
+#path span { color: var(--soft); padding: 0 3px; }
+#state, #note { border-left: 4px solid var(--line); padding: 2px 0 2px 12px; margin-top: 10px; }
+#note, #state.bad { border-color: var(--cable); }
+#state button, #note button { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; margin-left: 8px; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); }
+th { text-align: left; font-size: 13px; border-bottom: 1px solid var(--line); }
+th.size { width: 100px; } th.time { width: 190px; } th.get { width: 110px; }
+th button { color: var(--soft); width: 100%; }
+th, td { padding: 6px 12px; }
+td { border-top: 1px solid var(--line); }
+tbody tr:first-child td { border-top: 0; }
+tbody tr:hover { background: var(--field); }
+tr.asked, tbody tr.asked:hover { background: var(--mark); }
+.name { display: block; width: 100%; }
+.dir .name { font-weight: 700; }
+.name i { display: inline-block; width: 22px; font-style: normal; font-weight: 400; color: var(--soft); }
+.dir .name i { color: var(--cable); }
+.size, .time { white-space: nowrap; color: var(--soft); font-variant-numeric: tabular-nums; }
+.size, th.size button { text-align: right; }
+.get { white-space: nowrap; text-align: right; }
+.get button { color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+.get button:hover { color: var(--ink); }
+.empty { color: var(--soft); padding: 22px 12px; }
+main.busy table { opacity: .55; transition: opacity 0s .15s; } /* most folders are faster than this */
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--cable); outline-offset: 2px; }
+@media (max-width: 620px) { .time, th.time { display: none; } #filter { width: 120px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="server" id="server"></div>
+    <div class="bar"><nav id="path"></nav><input id="filter" type="search" autocomplete="off" spellcheck="false"></div>
+    <div id="state" role="status" hidden></div>
+    <div id="note" role="status" hidden></div>
+  </header>
+  <table>
+    <thead><tr>
+      <th aria-sort="none"><button data-by="name"></button></th><th class="size" aria-sort="none"><button data-by="size"></button></th>
+      <th class="time" aria-sort="none"><button data-by="time"></button></th><th class="get"></th>
+    </tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</main>
+<script>
+"use strict";
+const en = {
+  title: "Files", filter: "Filter", name: "Name", size: "Size", time: "Changed", get: "Download", up: "Folder above",
+  empty: "This folder is empty.", noMatch: "Nothing here has this in its name.", again: "Try again",
+  more: (n, cut) => `${cut ? "More than " : ""}${n} more are not shown, because this folder is so big.`,
+  partial: n => n ? `Loading… ${n} so far` : "Loading…",
+  opening: name => `Opening ${name}…`, opened: name => `${name} is open. It is a copy.`,
+  saving: (name, part) => `Downloading ${name}… ${part}`, saved: name => `${name} is in your Downloads folder.`,
+  only: name => `${name} cannot be opened here directly.`,
+  advice: {
+    openbig: "Files over 100 MB can only be downloaded.",
+    openoff: "Links and files is turned off in the settings of wirepaste.",
+    busy: "Another download is still running.",
+    nolink: "This server is not connected to wirepaste any more.",
+    network: "The server cannot be reached.",
+    gone: "wirepaste is not running, or this window has expired. Open it again.",
+    remote: "The server reported an error.",
+    local: "Something went wrong on this computer.",
+  },
+};
+const ko = {
+  title: "파일", filter: "이름으로 거르기", name: "이름", size: "크기", time: "수정한 날짜", get: "다운로드", up: "상위 폴더",
+  empty: "빈 폴더입니다.", noMatch: "이름이 맞는 항목이 없습니다.", again: "다시 시도",
+  more: (n, cut) => `폴더가 커서 ${n}개${cut ? " 이상" : ""}는 표시하지 않았습니다.`,
+  partial: n => n ? `불러오는 중… 지금까지 ${n}개` : "불러오는 중…",
+  opening: name => `${name} 여는 중…`, opened: name => `${name} 사본을 열었습니다.`,
+  saving: (name, part) => `${name} 다운로드 중… ${part}`, saved: name => `${name}: 다운로드 폴더에 저장했습니다.`,
+  only: name => `${name}: 바로 열 수 없는 파일입니다.`,
+  advice: {
+    openbig: "100MB가 넘는 파일은 다운로드만 할 수 있습니다.",
+    openoff: "wirepaste 설정에서 링크와 파일이 꺼져 있습니다.",
+    busy: "다른 다운로드가 아직 진행 중입니다.",
+    nolink: "이 서버는 이제 wirepaste에 연결되어 있지 않습니다.",
+    network: "서버에 닿지 않습니다.",
+    gone: "wirepaste가 실행 중이 아니거나 이 창이 만료되었습니다. 다시 열어 주세요.",
+    remote: "서버에서 오류가 났습니다.",
+    local: "이 컴퓨터에서 문제가 생겼습니다.",
+  },
+};
+const korean = navigator.language.startsWith("ko"), T = korean ? ko : en;
+document.documentElement.lang = korean ? "ko" : "en";
+
+const given = "{{TOKEN}}";
+if (given) { sessionStorage.token = given; history.replaceState(null, "", "/files" + location.hash); }
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(c => c != null && c !== ""));
+  return node;
+};
+const button = (textContent, onclick, more = {}) => el("button", { type: "button", textContent, onclick, ...more });
+
+async function ask(action, body, signal) {
+  let res;
+  try {
+    res = await fetch("/api/" + action, { method: "POST", headers: { "X-Token": sessionStorage.token || "" }, body: JSON.stringify(body), signal });
+  } catch { throw { code: "gone" }; }
+  if (res.status === 403) throw { code: "gone" };
+  if (!res.ok) throw await res.json();
+  return res;
+}
+const api = async (action, body) => (await ask(action, body)).json();
+const problem = e => (T.advice[e.code] || T.advice.remote) + (e.detail ? " " + e.detail : "");
+function say(id, text, ...more) { $(id).hidden = !text; $(id).replaceChildren(text, ...more); }
+const tell = (text, ...more) => say("note", text, ...more);
+
+const where = () => new URLSearchParams(location.hash.slice(1));
+let went = 0;
+function go(dir) {
+  went = performance.now();
+  location.hash = new URLSearchParams({ id: where().get("id"), dir });
+}
+// People double-click folders. The second click would hit what has just appeared under the mouse.
+const again = e => e.detail > 1 || e.detail && performance.now() - went < 350;
+const inside = (dir, name) => (dir === "/" ? "" : dir) + "/" + name;
+
+// ---- folders: what was seen before is shown at once, and then brought up to date ----
+
+const views = new Map();
+let current = null;
+
+function look(dir) {
+  const old = views.get(dir);
+  if (old && !old.error && (!old.done || performance.now() - old.at < 1500)) return old;
+  const view = { dir, data: old && old.data, text: old && old.text, done: false, error: null, at: 0, end: new AbortController() };
+  views.delete(dir);
+  views.set(dir, view);
+  if (views.size > 50) { const [first, oldest] = views.entries().next().value; oldest.end.abort(); views.delete(first); }
+  fill(view);
+  return view;
+}
+
+// fill reads lines. Each holds all that is known of the folder so far.
+async function fill(view) {
+  try {
+    const res = await ask("list", { id: where().get("id"), path: view.dir }, view.end.signal);
+    const from = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = "";;) {
+      const { value, done } = await from.read();
+      if (done) break;
+      const lines = (rest + value).split("\n");
+      rest = lines.pop();
+      const text = lines.pop();
+      if (!text || text === view.text) continue;
+      const data = JSON.parse(text);
+      if (data.code) throw data;
+      Object.assign(view, { text, data });
+      if (view === current) update();
+    }
+  } catch (e) {
+    if (view.end.signal.aborted) { if (views.get(view.dir) === view) views.delete(view.dir); return; }
+    view.error = e.code ? e : { code: "gone" };
+  }
+  view.done = true;
+  view.at = performance.now();
+  if (view === current) update();
+}
+
+// A folder is asked for as soon as the mouse is on it, and is mostly there before the click.
+let ahead = null, soon;
+function aim(target, wait) {
+  const at = target.closest && target.closest("[data-dir]");
+  clearTimeout(soon);
+  if (at) soon = setTimeout(() => {
+    if (current && current.dir === at.dataset.dir) return;
+    if (ahead && ahead !== current && !ahead.done && ahead.dir !== at.dataset.dir) ahead.end.abort();
+    ahead = look(at.dataset.dir);
+  }, wait);
+}
+
+let now = { path: "", entries: [] }, asked = "", order = { by: "name", down: false };
+
+function load() {
+  const at = where(), dir = at.get("dir") || "";
+  if (current && !current.done && current.dir !== dir) current.end.abort();
+  asked = at.get("name") || "";
+  current = look(dir);
+  current.fresh = true;
+  tell("");
+  update();
+}
+
+// update shows what is known of the current folder.
+function update() {
+  const { data, done, error, fresh } = current;
+  document.querySelector("main").classList.toggle("busy", !data && !done);
+  if (data && data !== now) {
+    if (fresh) { $("filter").value = ""; scrollTo(0, 0); }
+    now = data;
+    draw(!fresh);
+    current.fresh = false;
+  } else if (data && fresh) {
+    current.fresh = false;
+  }
+  const partial = !error && (data ? data.partial : !now.path && !done);
+  $("state").classList.toggle("bad", !!(error || data && data.problem));
+  if (error) say("state", problem(error), button(T.again, load));
+  else say("state", !data ? partial ? T.partial(0) : "" : data.problem || (partial ? T.partial(data.entries.length) : data.more ? T.more(data.more, data.cut) : ""));
+  const row = asked && data && document.querySelector(".asked");
+  if (row) { row.scrollIntoView({ block: "center" }); offer(asked); asked = ""; }
+}
+
+// ---- rows ----
+
+const names = new Intl.Collator(undefined, { numeric: true });
+const days = new Intl.DateTimeFormat([], { dateStyle: "medium", timeStyle: "short" });
+let made = new Map(), madeFor = "", drawing = 0;
+
+function draw(stay) {
+  document.title = (now.path.split("/").pop() || "/") + " · wirepaste";
+  const crumbs = [way("/", "/")];
+  now.path.split("/").filter(Boolean).forEach((part, i, all) => {
+    if (i) crumbs.push(el("span", { textContent: "/" }));
+    crumbs.push(way(part, "/" + all.slice(0, i + 1).join("/")));
+  });
+  $("path").replaceChildren(...crumbs);
+  const want = $("filter").value.trim().toLowerCase(), sign = order.down ? -1 : 1, { by } = order;
+  const list = now.entries.filter(e => e.name.toLowerCase().includes(want)).sort((a, b) =>
+    !!b.dir - !!a.dir || (by === "name" ? sign * names.compare(a.name, b.name) : sign * (a[by] - b[by]) || names.compare(a.name, b.name)));
+  if (madeFor !== now.path) { made = new Map(); madeFor = now.path; }
+  const rows = [], body = $("rows");
+  if (now.path !== "/" && !want) {
+    const up = way("", now.path.slice(0, now.path.lastIndexOf("/")) || "/", { className: "name", ariaLabel: T.up });
+    up.append(el("i", { textContent: "↑" }), "..");
+    rows.push(el("tr", { className: "dir" }, el("td", { colSpan: 4 }, up)));
+  }
+  if (!list.length && !now.problem && !now.partial) rows.push(el("tr", {}, el("td", { colSpan: 4, className: "empty", textContent: want ? T.noMatch : T.empty })));
+  // What fits into the window comes first, and the rest right after it.
+  const mine = ++drawing, focus = document.activeElement;
+  let n = Math.max(80, stay ? body.children.length : 0, asked ? list.findIndex(e => e.name === asked) + 40 : 0);
+  body.replaceChildren(...rows, ...list.slice(0, n).map(row));
+  if (stay && focus !== document.activeElement && focus.isConnected) focus.focus({ preventScroll: true });
+  const rest = () => {
+    if (mine !== drawing) return;
+    body.append(...list.slice(n, n += 250).map(row));
+    if (n < list.length) setTimeout(rest);
+  };
+  if (n < list.length) setTimeout(rest);
+  for (const b of document.querySelectorAll("[data-by]")) {
+    const on = b.dataset.by === by;
+    b.textContent = T[b.dataset.by] + (on ? order.down ? " ↓" : " ↑" : "");
+    b.parentNode.ariaSort = on ? order.down ? "descending" : "ascending" : "none";
+  }
+}
+
+// way is a button that leads to a folder.
+function way(text, dir, more) {
+  const b = button(text, e => again(e) || go(dir), more);
+  b.dataset.dir = dir;
+  return b;
+}
+
+function row(e) {
+  const key = [e.name, e.dir, e.size, e.time].join("\0");
+  let tr = made.get(key);
+  if (!tr) {
+    const open = e.dir ? way("", inside(now.path, e.name), { className: "name" }) : button("", c => again(c) || show(e.name), { className: "name" });
+    open.append(el("i", { textContent: e.dir ? "▸" : "" }), e.name);
+    tr = el("tr", { className: e.dir ? "dir" : "" },
+      el("td", {}, open), el("td", { className: "size", textContent: e.dir ? "" : bytes(e.size) }),
+      el("td", { className: "time", textContent: days.format(e.time) }),
+      el("td", { className: "get" }, e.dir ? null : button(T.get, () => save(e.name), { ariaLabel: T.get + " " + e.name })));
+    made.set(key, tr);
+  }
+  if (e.name === asked) tr.classList.add("asked");
+  return tr;
+}
+
+function bytes(n) {
+  let unit = 0;
+  for (; n >= 1000 && unit < 4; unit++) n /= 1000;
+  return (unit && n < 10 ? n.toFixed(1) : Math.round(n)) + " " + ["B", "KB", "MB", "GB", "TB"][unit];
+}
+
+const offer = (name, why = "") => tell(T.only(name) + (why ? " " + why : ""), button(T.get, () => save(name)));
+
+async function show(name) {
+  const file = { id: where().get("id"), path: inside(now.path, name) };
+  tell(T.opening(name));
+  try { await api("open", file); tell(T.opened(name)); } catch (e) {
+    if (e.code === "openkind") offer(name); else if (e.code === "openbig") offer(name, T.advice.openbig); else tell(problem(e));
+  }
+}
+
+async function save(name) {
+  const file = { id: where().get("id"), path: inside(now.path, name) };
+  tell(T.saving(name, ""));
+  const watch = setInterval(async () => {
+    const p = await api("progress", file).catch(() => ({}));
+    if (p.size && running) tell(T.saving(name, `${bytes(p.done)} / ${bytes(p.size)}`));
+  }, 700);
+  let running = true;
+  const done = text => { running = false; clearInterval(watch); tell(text); };
+  try { done(T.saved((await api("save", file)).name)); } catch (e) { done(problem(e)); }
+}
+
+if (where().get("server")) sessionStorage.server = where().get("server");
+$("server").textContent = [T.title, sessionStorage.server].filter(Boolean).join(" · ");
+$("filter").placeholder = T.filter; $("filter").ariaLabel = T.filter;
+$("filter").oninput = () => { scrollTo(0, 0); draw(); };
+for (const b of document.querySelectorAll("[data-by]")) {
+  b.type = "button";
+  b.onclick = () => { // the newest and the biggest first
+    order = { by: b.dataset.by, down: order.by === b.dataset.by ? !order.down : b.dataset.by !== "name" };
+    draw();
+  };
+}
+addEventListener("hashchange", load);
+addEventListener("pointerover", e => aim(e.target, 40));
+addEventListener("pointerdown", e => aim(e.target, 0));
+addEventListener("focusin", e => aim(e.target, 80));
+load();
+</script>
+</body>
+</html>

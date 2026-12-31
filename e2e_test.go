@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -73,7 +74,7 @@ func newLab(t *testing.T) *lab {
 	if out, err := exec.Command("go", "build", "-o", l.exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%s", out)
 	}
-	for _, d := range []string{"server/.ssh", "sshd"} {
+	for _, d := range []string{"server/.ssh", "sshd", "tmux"} {
 		os.MkdirAll(filepath.Join(l.dir, d), 0o700)
 	}
 	hostKey := filepath.Join(l.dir, "sshd", "key")
@@ -92,8 +93,8 @@ PermitRootLogin yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AllowAgentForwarding yes
-SetEnv HOME=%s SHELL=/bin/bash
-`, l.port, hostKey, l.server, l.server), 0o600)
+SetEnv HOME=%s SHELL=/bin/bash TMUX_TMPDIR=%s/tmux
+`, l.port, hostKey, l.server, l.server, l.dir), 0o600)
 	l.write(filepath.Join(l.server, ".profile"), "PATH=\"$HOME/.local/bin:$PATH\"\necho Welcome to the lab server\n", 0o600)
 	l.startSSHD()
 	t.Cleanup(func() {
@@ -519,10 +520,84 @@ func TestE2EOpen(t *testing.T) {
 	l.until("counted", func() bool { return pc.link()["opened"] == 3.0 })
 	zip := l.write(filepath.Join(l.server, "work", "a.zip"), "PK\x03\x04\x00\x00", 0o600)
 	l.clickFile("127.0.0.2", zip)
-	l.until("the window says why not", func() bool {
-		e, _ := pc.link()["unopened"].(map[string]any)
-		return e["code"] == "openkind" && e["name"] == "a.zip"
-	})
+	l.until("the window with the files is open", func() bool { return strings.Contains(pc.opened(), "/files?code=") })
+	address := must(url.Parse(pc.opened()))
+	at := must(url.ParseQuery(address.Fragment))
+	if at.Get("dir") != filepath.Dir(zip) || at.Get("name") != "a.zip" || at.Get("id") != pc.link()["id"] {
+		t.Error("the window points at", at)
+	}
+	if text := readAll(must(http.Get(pc.opened()))); !strings.Contains(text, pc.in.Token) || !strings.Contains(text, `id="rows"`) {
+		t.Error("the window got no token, or is another one")
+	}
+	saved := filepath.Join(pc.home, "Downloads", "a.zip")
+	if exists(filepath.Dir(saved)) {
+		t.Error("saved something without being asked to")
+	}
+	in := func(path string) object { return object{"id": at.Get("id"), "path": path} }
+	names := func(path string) string {
+		r := pc.folder(in(path))
+		text := fmt.Sprint(r["path"], r["problem"])
+		for _, e := range r["entries"].([]any) {
+			text += " " + e.(map[string]any)["name"].(string)
+		}
+		return text
+	}
+	if got, want := names(filepath.Dir(zip)), l.server+"/work<nil> a.zip plot 'a' $b.png run.sh"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := names(""); !strings.HasPrefix(got, l.server+"<nil> ") || !strings.Contains(got, " work") {
+		t.Error("the home folder:", got)
+	}
+	if got := names("/nothing"); !strings.Contains(got, "no such file") {
+		t.Error("a folder that is not there:", got)
+	}
+	logins, begin := l.logins(), time.Now()
+	for i := 0; i < 20; i++ {
+		names("/")
+	}
+	folders := time.Since(begin)
+	begin = time.Now()
+	for i := 0; i < 20; i++ {
+		pc.ok("open", in(l.server+"/work/run.sh"))
+	}
+	t.Logf("a folder takes %v, a file %v", folders/20, time.Since(begin)/20)
+	if n := l.logins() - logins; n != 0 {
+		t.Error(n, "new logins for folders and files")
+	}
+	l.killFiles()
+	if got := names("/"); !strings.Contains(got, " etc") {
+		t.Error("after the connection broke:", got)
+	}
+	if _, e := pc.api("open", in(zip)); e == nil || e.Code != "openkind" {
+		t.Error("opened an archive:", e)
+	}
+	for _, want := range []string{"a.zip", "a (2).zip"} {
+		if r := pc.ok("save", in(zip)); r["name"] != want {
+			t.Error("saved as", r["name"])
+		}
+	}
+	if got, _ := os.ReadFile(saved); string(got) != "PK\x03\x04\x00\x00" || listing(filepath.Dir(saved)) != "/a (2).zip\n/a.zip" {
+		t.Errorf("a.zip: got %q in %s", got, listing(filepath.Dir(saved)))
+	}
+	if _, e := pc.api("save", in("/dev/zero")); e == nil {
+		t.Error("saved a device")
+	}
+	huge := l.write(filepath.Join(l.server, "work", "huge.txt"), "", 0o600)
+	os.Truncate(huge, 101<<20)
+	l.clickFile("127.0.0.2", huge)
+	l.until("the window with the files is open again", func() bool { return strings.Contains(pc.opened(), "name=huge.txt") })
+	if r := pc.ok("save", in(huge)); r["name"] != "huge.txt" {
+		t.Error(r)
+	}
+	if p := pc.ok("progress", in(huge)); p["done"] != float64(101<<20) || p["size"] != p["done"] {
+		t.Error("progress:", p)
+	}
+	os.Remove(huge)
+	if out, err := l.click("127.0.0.2", "wirepaste-open", l.server+"/work"); err != nil {
+		t.Fatal(out, err)
+	}
+	l.until("the window shows a folder", func() bool { return strings.Contains(pc.opened(), "work%2F&id="+at.Get("id")+"&name=&server=lab") })
+	l.clickFile("127.0.0.2", l.server+"/work/nothing")
 	big := l.write(filepath.Join(l.server, "work", "big.txt"), strings.Repeat("0123456789abcde\n", 1<<20), 0o600)
 	l.clickFile("127.0.0.2", big)
 	small := pc.copy(20)
@@ -544,11 +619,18 @@ func TestE2EOpen(t *testing.T) {
 	if out, err := l.click("127.0.0.2", "wirepaste-open", "https://example.com/late"); err == nil {
 		t.Error("turned off, and still opens:", out)
 	}
+	if n := len(l.running("files")); n > 1 {
+		t.Error(n, "connections for files")
+	}
+	if _, e := pc.api("list", in("/")); e == nil || e.Code != "openoff" {
+		t.Error("turned off, and still lists folders:", e)
+	}
 	time.Sleep(time.Second)
 	if pc.opened() != last || other.opened() != "" {
 		t.Error("opened:", pc.opened(), other.opened())
 	}
 	turn(false)
+	l.until("the connection for files is gone", func() bool { return len(l.running("files")) == 0 })
 	if !exists(link) {
 		t.Error("taken away while another computer is connected")
 	}
@@ -616,15 +698,46 @@ func readAll(r *http.Response) string {
 	return b.String()
 }
 
-// agents finds our processes on the server.
-func (l *lab) agents() (pids []string) {
+// running finds our processes on the server.
+func (l *lab) running(command string) (pids []string) {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
-		if line, _ := os.ReadFile(filepath.Join(d, "cmdline")); strings.HasPrefix(string(line), l.server+"/.local/bin/wl-paste\x00--wirepaste\x00run") {
+		if line, _ := os.ReadFile(filepath.Join(d, "cmdline")); strings.HasPrefix(string(line), l.server+"/.local/bin/wl-paste\x00--wirepaste\x00"+command+"\x00") {
 			pids = append(pids, filepath.Base(d))
 		}
 	}
 	return pids
+}
+
+func (l *lab) agents() []string { return l.running("run") }
+
+// killFiles breaks the connection that brings folders and files.
+func (l *lab) killFiles() {
+	for _, pid := range l.running("files") {
+		exec.Command("kill", pid).Run()
+	}
+}
+
+func (l *lab) logins() int {
+	data, _ := os.ReadFile(filepath.Join(l.dir, "sshd", "log"))
+	return strings.Count(string(data), "Accepted publickey")
+}
+
+// folder returns what the window shows in the end.
+func (c *computer) folder(where object) (last map[string]any) {
+	c.t.Helper()
+	data, _ := json.Marshal(where)
+	req := must(http.NewRequest("POST", "http://"+c.in.Addr+"/api/list", bytes.NewReader(data)))
+	req.Header.Set("X-Token", c.in.Token)
+	res := must(http.DefaultClient.Do(req))
+	defer res.Body.Close()
+	for lines := json.NewDecoder(res.Body); lines.More(); {
+		last = nil
+		if err := lines.Decode(&last); err != nil || res.StatusCode != 200 {
+			c.t.Fatal("list:", last, err)
+		}
+	}
+	return last
 }
 
 func (l *lab) agentEnv() (env string) {
@@ -1024,7 +1137,10 @@ func TestE2EClaude(t *testing.T) {
 }
 
 // What Claude Code runs after a click is not documented, so CI tries it every week with the latest version.
-func TestE2EClaudeClick(t *testing.T) {
+func TestE2EClaudeClick(t *testing.T)       { claudeClick(t, false) }
+func TestE2EClaudeClickInTmux(t *testing.T) { claudeClick(t, true) }
+
+func claudeClick(t *testing.T, tmux bool) {
 	l := newLab(t)
 	project := l.project("claude")
 	note := l.write(filepath.Join(project, "note.md"), "hello\n", 0o600)
@@ -1059,7 +1175,18 @@ func TestE2EClaudeClick(t *testing.T) {
 	pc := l.newComputer("pc", "127.0.0.2", "")
 	pc.start()
 	pc.watchOpened()
-	w := pc.terminal("cd " + project + "; FORCE_HYPERLINK=1 ANTHROPIC_BASE_URL=" + model.URL + " ANTHROPIC_API_KEY=not-a-real-key DISABLE_AUTOUPDATER=1 claude \"read the note\"; sleep 60")
+	command := l.write(filepath.Join(l.dir, "claude.sh"), "cd "+project+"; export FORCE_HYPERLINK=1 ANTHROPIC_BASE_URL="+model.URL+" ANTHROPIC_API_KEY=not-a-real-key DISABLE_AUTOUPDATER=1; claude 'read the note'; sleep 60", 0o600)
+	start := "sh " + command
+	if tmux {
+		conf := l.write(filepath.Join(l.dir, "tmux.conf"), "set -g mouse on\nset -as terminal-features ',*:hyperlinks'\n", 0o600)
+		start = "tmux -u -f " + conf + " new-session \"sh " + command + "\""
+		t.Cleanup(func() {
+			cmd := exec.Command("tmux", "kill-server")
+			cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+l.dir+"/tmux")
+			cmd.Run()
+		})
+	}
+	w := pc.terminal(start)
 	l.until("Claude Code has answered", func() bool { return w.shows("ALL DONE https") })
 	click := func(button int, texts ...string) { // the last line with all of these, at the last one
 		lines := strings.Split(w.screen(), "\n")
@@ -1074,9 +1201,14 @@ func TestE2EClaudeClick(t *testing.T) {
 			}
 		}
 	}
-	const plain, ctrl = 0, 16
-	click(ctrl, "ALL DONE", "example.com")
-	l.until("it opens no browser without this app", func() bool { return w.shows("open your browser") })
+	const plain, alt, ctrl = 0, 8, 16
+	open := ctrl
+	if tmux {
+		open = alt
+	} else {
+		click(open, "ALL DONE", "example.com")
+		l.until("it opens no browser without this app", func() bool { return w.shows("open your browser") })
+	}
 	pc.connect()
 	pc.ok("settings", object{"settings": object{"open": true}})
 	l.until("it is set up", func() bool {
@@ -1086,7 +1218,7 @@ func TestE2EClaudeClick(t *testing.T) {
 	try := func(want string, texts ...string) func() bool { // Claude Code notices the new setting after a moment
 		return func() bool {
 			if tries++; tries%3 == 1 {
-				click(ctrl, texts...)
+				click(open, texts...)
 			}
 			time.Sleep(time.Second)
 			return strings.HasSuffix(pc.opened(), want)

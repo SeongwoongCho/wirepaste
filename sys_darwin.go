@@ -67,6 +67,18 @@ func openOutside(target string) error {
 	return err
 }
 
+func downloads() string { return filepath.Join(homeDir(), "Downloads") }
+
+func showInFolder(file string) error {
+	_, err := output(slow, "open", "-R", file)
+	return err
+}
+
+// markDownloaded makes macOS ask before it runs something from this file.
+func markDownloaded(file string) {
+	output(quick, "xattr", "-w", "com.apple.quarantine", fmt.Sprintf("0081;%x;wirepaste;", time.Now().Unix()), file)
+}
+
 func sameUser(client, server string) bool { return true }
 
 func agentFile() string {

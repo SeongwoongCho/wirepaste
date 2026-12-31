@@ -27,7 +27,14 @@ type Link struct {
 	done   chan struct{}
 	again  chan struct{} // the user does not want to wait for the next try
 
-	opening sync.WaitGroup // links and files on their way to this computer
+	ctx     context.Context              // ends with stop
+	opening sync.WaitGroup               // links and files on their way to this computer
+	show    func(dir, name string) error // opens the window with the files of the server
+	channel channel                      // for folders and files
+	ahead   atomic.Pointer[view]         // a folder whose window is just opening
+
+	saving          sync.Mutex // one file at a time
+	saved, saveSize atomic.Int64
 
 	mu       sync.Mutex
 	target   Target
@@ -42,10 +49,10 @@ type Link struct {
 	since    time.Time // when the user came to this computer: login, wake-up or "Use this computer"
 }
 
-func startLink(computer string, t Target, warnings []string, save func()) *Link {
+func startLink(computer string, t Target, warnings []string, save func(), show func(id, dir, name string) error) *Link {
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &Link{id: computer + "-" + t.ID, save: save, cancel: cancel, done: make(chan struct{}), again: make(chan struct{}, 1),
-		target: t, state: "connecting", warnings: warnings, since: time.Now().Round(0)}
+		show: func(dir, name string) error { return show(t.ID, dir, name) }, ctx: ctx, target: t, state: "connecting", warnings: warnings, since: time.Now().Round(0)}
 	go l.loop(ctx)
 	return l
 }
@@ -103,6 +110,7 @@ func (l *Link) arrived() {
 
 func (l *Link) loop(ctx context.Context) {
 	defer close(l.done)
+	defer l.channel.close()
 	defer l.opening.Wait()
 	for fails := 0; ; {
 		begin, repaired := time.Now(), false
@@ -303,6 +311,8 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 			}
 			connected = true
 			l.set("connected", nil)
+			l.channel.warm(l)
+			defer l.channel.retire()
 		case !connected: // a greeting from the shell's startup files
 		case verb == "PEERS":
 			l.mu.Lock()
