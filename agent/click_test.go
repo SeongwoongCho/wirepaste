@@ -55,15 +55,44 @@ func TestFindTarget(t *testing.T) {
 		{"", "e.g.", ""},
 		{"", "", ""},
 	} {
-		got, err := findTarget(dir, c.link, c.word)
+		got, _, err := findTarget(dir, c.link, c.word)
 		if got != c.want || (err == nil) != (c.want != "") {
 			t.Errorf("%q %q: got %q %v, want %q", c.link, c.word, got, err, c.want)
 		}
 	}
 }
 
+// Only the part of a word that opens is marked.
+func TestFindTargetPart(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	for _, name := range []string{"wirepaste.exe", "보고서.md"} {
+		os.WriteFile(filepath.Join(dir, name), nil, 0o600)
+	}
+	for word, want := range map[string]string{
+		dir + "/wirepaste.exe입니다":             dir + "/wirepaste.exe",
+		"wirepaste.exe입니다.":                   "wirepaste.exe",
+		"보고서.md에서":                            "보고서.md",
+		"wirepaste.exe:12:":                   "wirepaste.exe:12",
+		"--file=wirepaste.exe를":               "wirepaste.exe",
+		"~/wirepaste.exe를":                    "~/wirepaste.exe",
+		"wirepaste.exe":                       "wirepaste.exe",
+		"주소:https://example.com/x입니다.":        "https://example.com/x",
+		"https://example.com/?q=한글":           "https://example.com/?q=한글",
+		"url=https://example.com/releases/).": "https://example.com/releases/)",
+	} {
+		if _, part, err := findTarget(dir, "", word); err != nil || word[part[0]:part[1]] != want {
+			t.Errorf("%q: got %q %v, want %q", word, word[part[0]:part[1]], err, want)
+		}
+	}
+}
+
 // A tmux in a tmux: the outer one is the terminal, and clicks arrive in the inner one as they do from a real terminal.
-func TestClickInTmux(t *testing.T) {
+func TestClickInTmux(t *testing.T)     { clickInTmux(t, "", 8) }
+func TestCtrlClickInTmux(t *testing.T) { clickInTmux(t, "ctrl", 16) }
+
+func clickInTmux(t *testing.T, choice string, button int) {
+	clickKey := clickKeys[choice]
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("no tmux here")
 	}
@@ -92,9 +121,9 @@ func TestClickInTmux(t *testing.T) {
 	}
 	t.Cleanup(func() { tmux("outer", "kill-server"); tmux("inner", "kill-server") })
 	tmux("inner", "new-session", "-d", "-x", "100", "-y", "20", "cat screen; exec cat")
-	before := tmux("inner", "show-options", "-g")
+	before := tmux("inner", "show-options", "-g") + tmux("inner", "list-keys", "-T", "root")
 	self := filepath.Join(dir, program)
-	if bindClick(self, true) || bindClick(self, true) {
+	if bindClick(self, choice) || bindClick(self, choice) {
 		t.Error("nobody else has bound the key")
 	}
 	tmux("outer", "new-session", "-d", "-x", "100", "-y", "20", "env -u TMUX tmux -L inner attach")
@@ -103,7 +132,6 @@ func TestClickInTmux(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(dir, "clicks"))
 		return strings.Split(strings.TrimSpace(string(data)), "\n")
 	}
-	const alt = 8
 	for i, c := range []struct {
 		x, y int
 		want string
@@ -114,8 +142,8 @@ func TestClickInTmux(t *testing.T) {
 		{2, 4, "[l" + evil + "][wNASTY]"},
 		{7, 4, "[l][wx/$]"},
 	} {
-		tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;%d;%dM", alt, c.x, c.y))
-		tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;%d;%dm", alt, c.x, c.y))
+		tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;%d;%dM", button, c.x, c.y))
+		tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;%d;%dm", button, c.x, c.y))
 		until(t, "click "+c.want, func() bool { return len(clicks()) == i+1 && clicks()[0] != "" })
 		time.Sleep(400 * time.Millisecond) // or tmux takes the next one for a double click
 		if got := clicks()[i]; got != "[--clicked][d"+dir+"]"+c.want {
@@ -126,7 +154,7 @@ func TestClickInTmux(t *testing.T) {
 	until(t, "the program takes clicks", func() bool {
 		return strings.TrimSpace(tmux("inner", "display-message", "-p", "#{mouse_any_flag}")) == "1"
 	})
-	tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;2;1M", alt)) // not a link: this goes to the program
+	tmux("outer", "send-keys", "-l", fmt.Sprintf("\x1b[<%d;2;1M", button)) // not a link: this goes to the program
 	time.Sleep(300 * time.Millisecond)
 	if n := len(clicks()); n != 5 {
 		t.Error("opened a plain word", clicks())
@@ -134,16 +162,27 @@ func TestClickInTmux(t *testing.T) {
 	if exists(bait) || exists(filepath.Join(dir, "bait")) {
 		t.Error("a text on the screen was run as a command")
 	}
-	bindClick(self, false)
-	if after := tmux("inner", "show-options", "-g"); after != before {
+	unbindClick()
+	if after := tmux("inner", "show-options", "-g") + tmux("inner", "list-keys", "-T", "root"); after != before {
 		t.Errorf("tmux is not as it was:\n%s\nbefore:\n%s", after, before)
 	}
 	if strings.Contains(tmux("inner", "list-keys", "-T", "root"), "@wirepaste") {
 		t.Error("the key is still bound")
 	}
+	tmux("inner", "unbind-key", "-n", clickKey) // as in tmux 3.4, which knows no Ctrl+click
+	bindClick(self, choice)
+	if !strings.Contains(tmux("inner", "list-keys", "-T", "root"), "@wirepaste") {
+		t.Error("did not bind a free key")
+	}
+	if unbindClick(); strings.Contains(tmux("inner", "list-keys", "-T", "root"), clickKey+" ") {
+		t.Error("the key was free, and is not any more")
+	}
 	tmux("inner", "bind-key", "-n", clickKey, "display-message", "mine")
-	if !bindClick(self, true) || !strings.Contains(tmux("inner", "list-keys", "-T", "root"), "mine") {
+	if !bindClick(self, choice) || !strings.Contains(tmux("inner", "list-keys", "-T", "root"), "mine") {
 		t.Error("replaced a binding of the user")
+	}
+	if unbindClick(); !strings.Contains(tmux("inner", "list-keys", "-T", "root"), "mine") {
+		t.Error("took away a binding of the user")
 	}
 }
 

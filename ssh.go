@@ -37,6 +37,7 @@ type Target struct {
 	Agent     string `json:"agent,omitempty"` // path of our wl-paste
 	Bound     string `json:"bound,omitempty"` // the paste key that Claude Code has learned there, see serverKey
 	Opens     bool   `json:"opens,omitempty"` // links and files that are clicked there open here
+	Click     string `json:"click,omitempty"` // with this click, see settings.OpenClick
 }
 
 var (
@@ -317,10 +318,10 @@ func (t *Target) install(ctx context.Context, how ...string) (warnings []string,
 	if err != nil {
 		return nil, err
 	}
-	key, opens := serverKey(), openHere.Load()
+	key, opens, click := serverKey(), openHere.Load(), openClick()
 	how = append(how, bindOptions(t.Bound)...)
 	if opens {
-		how = append(how, "open")
+		how = append(how, "open", "click="+click)
 	}
 	if t.Container != "" {
 		how = append(how, "container")
@@ -341,7 +342,7 @@ func (t *Target) install(ctx context.Context, how ...string) (warnings []string,
 	case res.Foreign != "":
 		return nil, &sshError{Code: "foreign", Detail: res.Foreign}
 	}
-	t.Agent, t.Bound, t.Opens = res.Agent, key, opens
+	t.Agent, t.Bound, t.Opens, t.Click = res.Agent, key, opens, click
 	return res.Warnings, nil
 }
 

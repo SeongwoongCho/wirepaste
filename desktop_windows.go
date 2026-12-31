@@ -29,6 +29,10 @@ type desktop struct {
 	tip        string // what it says
 	explorer   uint32 // the message that the taskbar has started again
 	registered string // the paste key that comes to this app now
+
+	hover     *hover
+	marks     []uintptr // windows over what a click would open
+	markOpens func()    // a click on them
 }
 
 var desk *desktop
@@ -89,8 +93,6 @@ func wide(s string) *uint16 {
 	return p
 }
 
-type rect struct{ left, top, right, bottom int32 }
-
 // startDesktop returns when the paste key works and the window can be opened.
 func startDesktop(a *app) {
 	d := &desktop{app: a, work: make(chan func(), 64)}
@@ -130,19 +132,13 @@ func (d *desktop) run(ready chan struct{}) {
 		color = 0x171a17
 	}
 	brush, _, _ := createSolidBrush.Call(color)
-	class := struct {
-		size, style                        uint32
-		proc                               uintptr
-		classExtra, windowExtra            int32
-		instance, icon, cursor, background uintptr
-		menu, name                         *uint16
-		small                              uintptr
-	}{proc: syscall.NewCallback(d.message), instance: instance, icon: d.large, cursor: cursor, background: brush, name: wide(className), small: d.small}
+	class := windowClass{proc: syscall.NewCallback(d.message), instance: instance, icon: d.large, cursor: cursor, background: brush, name: wide(className), small: d.small}
 	class.size = uint32(unsafe.Sizeof(class))
 	registerClass.Call(uintptr(unsafe.Pointer(&class)))
 	again, _, _ := registerMessage.Call(uintptr(unsafe.Pointer(wide("TaskbarCreated"))))
 	d.explorer = uint32(again)
 	d.hidden, _, _ = createWindow.Call(0, uintptr(unsafe.Pointer(wide(className))), uintptr(unsafe.Pointer(wide("wirepaste background"))), 0, 0, 0, 0, 0, 0, 0, instance, 0)
+	d.hover = startHover(d)
 	close(ready)
 	if d.hidden == 0 {
 		return
@@ -151,6 +147,7 @@ func (d *desktop) run(ready chan struct{}) {
 	const foreground = 3 // another window has come to the front
 	setWinEventHook.Call(foreground, foreground, 0, syscall.NewCallback(func(hook, event, window, object, child, thread, at uintptr) uintptr {
 		d.register()
+		d.watchTerminal()
 		return 0
 	}), 0, 0, 0)
 
@@ -171,6 +168,16 @@ func (d *desktop) run(ready chan struct{}) {
 
 const className = "wirepaste"
 
+// windowClass is WNDCLASSEXW.
+type windowClass struct {
+	size, style                        uint32
+	proc                               uintptr
+	classExtra, windowExtra            int32
+	instance, icon, cursor, background uintptr
+	menu, name                         *uint16
+	small                              uintptr
+}
+
 func appIcon(instance, metric uintptr) uintptr {
 	const image, first, fallback = 1, 1, 32512
 	size, _, _ := getSystemMetrics.Call(metric)
@@ -189,7 +196,10 @@ func dark() bool {
 	return light == 0
 }
 
-func korean() bool {
+func (d *desktop) korean() bool {
+	if chosen := d.options().Language; chosen != "" {
+		return chosen == "ko"
+	}
 	id, _, _ := uiLanguage.Call()
 	return id&0x3FF == 0x12
 }
@@ -430,6 +440,7 @@ func desktopChanged() {
 
 func (d *desktop) refresh() {
 	d.register()
+	d.watchTerminal()
 	tip := "wirepaste"
 	var live []string
 	d.app.mu.Lock()
@@ -443,7 +454,7 @@ func (d *desktop) refresh() {
 	switch {
 	case len(live) > 0:
 		tip += ": " + strings.Join(live, ", ")
-	case len(links) > 0 && korean():
+	case len(links) > 0 && d.korean():
 		tip += ": 연결 안 됨"
 	case len(links) > 0:
 		tip += ": not connected"
@@ -469,7 +480,7 @@ func (d *desktop) iconUsed(event uint32) {
 		d.openAgain()
 	case wmContextMenu:
 		show, quit := "Open wirepaste", "Quit"
-		if korean() {
+		if d.korean() {
 			show, quit = "wirepaste 열기", "종료"
 		}
 		menu, _, _ := createPopupMenu.Call()

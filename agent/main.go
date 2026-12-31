@@ -80,7 +80,7 @@ func main() {
 	var err error
 	switch args := os.Args[3:]; os.Args[2] {
 	case "run":
-		err = run(connection(args), age(args))
+		err = run(connection(args), age(args), option(args, "click"))
 	case "install":
 		err = install(args)
 	case "files":
@@ -301,7 +301,8 @@ func (h *heard) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func run(id string, age time.Duration) error {
+// run holds the connection of the app. click is the choice of its user, see click.go.
+func run(id string, age time.Duration, click string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -392,7 +393,7 @@ func run(id string, age time.Duration) error {
 				w.keep(false)
 			}
 			if ticks++; ticks%5 == 1 && opensHere(self) { // a tmux that has been started since
-				bindClick(self, true)
+				bindClick(self, click)
 			}
 			if n := others(id[:8]); n != peers {
 				peers = n

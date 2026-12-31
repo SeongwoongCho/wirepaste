@@ -549,3 +549,38 @@ func FuzzOrientation(f *testing.F) {
 		}
 	})
 }
+
+func TestLanguage(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
+		t.Setenv(name, home)
+	}
+	a := &app{addr: "127.0.0.1:1", token: "T0KEN-0F-THE-TEST", gone: true} // gone: nothing is saved
+	get := func(path string) string {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:1"+path, nil)
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		return w.Body.String()
+	}
+	for _, language := range []string{"ko", "en", ""} {
+		if err := a.change(settings{Language: language}); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/", "/files"} {
+			text := get(path)
+			if !strings.Contains(text, `const chosen = "`+language+`"`) || !strings.Contains(text, "--cable:") || strings.Contains(text, "{{") || strings.Contains(text, a.token) {
+				t.Errorf("%s in %q: %.300s", path, language, text)
+			}
+		}
+	}
+	if err := a.change(settings{Language: `";alert(1)//`}); err == nil || a.settings.Language != "" {
+		t.Error("took a language that does not exist")
+	}
+	if err := a.change(settings{OpenClick: "ctrl"}); err != nil || openClick() != "ctrl" {
+		t.Error("Ctrl+click:", err, openClick())
+	}
+	if err := a.change(settings{OpenClick: "shift"}); err == nil || openClick() != "ctrl" { // terminals select text with it
+		t.Error("took a click that does not work")
+	}
+	a.change(settings{})
+}

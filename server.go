@@ -26,6 +26,9 @@ import (
 //go:embed ui.html
 var page string
 
+//go:embed look.css
+var look string // of both pages
+
 type config struct {
 	Computer string   `json:"computer"` // a random name for this computer, see Link.id
 	Targets  []Target `json:"targets"`
@@ -133,9 +136,16 @@ func serve(replace bool) error {
 	if a.computer = c.Computer; len(a.computer) != 8 {
 		a.computer = random(4)
 	}
+	if !slices.Contains(languages, c.Settings.Language) {
+		c.Settings.Language = ""
+	}
+	if !slices.Contains(openClicks, c.Settings.OpenClick) {
+		c.Settings.OpenClick = ""
+	}
 	a.keyHosts, a.settings = c.KeyHosts, c.Settings
 	chosenKey.Store(c.Settings.PasteKey)
 	openHere.Store(c.Settings.Open)
+	chosenClick.Store(c.Settings.OpenClick)
 	startDesktop(a)
 	a.mu.Lock() // nothing is saved before the list is complete
 	for _, t := range c.Targets {
@@ -215,7 +225,10 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if html != "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		io.WriteString(w, strings.Replace(html, "{{TOKEN}}", a.redeem(r.URL.Query().Get("code"), r), 1))
+		a.mu.Lock()
+		language := a.settings.Language
+		a.mu.Unlock()
+		strings.NewReplacer("{{LOOK}}", look, "{{LANGUAGE}}", language, "{{TOKEN}}", a.redeem(r.URL.Query().Get("code"), r)).WriteString(w, html)
 		return
 	}
 	action, ok := strings.CutPrefix(r.URL.Path, "/api/")
@@ -355,17 +368,21 @@ func (a *app) change(s settings) error {
 	if s.PasteKey != "" && !okPasteKey(s.PasteKey, runtime.GOOS) {
 		return &sshError{Code: "key", Detail: s.PasteKey}
 	}
-	key, open := serverKey(), openHere.Load()
+	if !slices.Contains(languages, s.Language) || !slices.Contains(openClicks, s.OpenClick) {
+		return &sshError{Code: "input", Detail: s.Language + " " + s.OpenClick}
+	}
+	key, open, click := serverKey(), openHere.Load(), openClick()
 	a.mu.Lock()
 	a.settings = s
 	chosenKey.Store(s.PasteKey)
 	openHere.Store(s.Open)
+	chosenClick.Store(s.OpenClick)
 	links := append([]*Link{}, a.links...)
 	a.mu.Unlock()
 	a.save()
 	desktopChanged()
 	for _, l := range links {
-		if serverKey() != key || s.Open != open {
+		if serverKey() != key || s.Open != open || s.Open && s.OpenClick != click {
 			l.reconnect()
 		}
 	}

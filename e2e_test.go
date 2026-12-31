@@ -1137,10 +1137,11 @@ func TestE2EClaude(t *testing.T) {
 }
 
 // What Claude Code runs after a click is not documented, so CI tries it every week with the latest version.
-func TestE2EClaudeClick(t *testing.T)       { claudeClick(t, false) }
-func TestE2EClaudeClickInTmux(t *testing.T) { claudeClick(t, true) }
+func TestE2EClaudeClick(t *testing.T)           { claudeClick(t, false, "") }
+func TestE2EClaudeClickInTmux(t *testing.T)     { claudeClick(t, true, "") }
+func TestE2EClaudeCtrlClickInTmux(t *testing.T) { claudeClick(t, true, "ctrl") }
 
-func claudeClick(t *testing.T, tmux bool) {
+func claudeClick(t *testing.T, tmux bool, choice string) {
 	l := newLab(t)
 	project := l.project("claude")
 	note := l.write(filepath.Join(project, "note.md"), "hello\n", 0o600)
@@ -1203,14 +1204,29 @@ func claudeClick(t *testing.T, tmux bool) {
 	}
 	const plain, alt, ctrl = 0, 8, 16
 	open := ctrl
-	if tmux {
+	if tmux && choice == "" {
 		open = alt
-	} else {
+	} else if !tmux {
 		click(open, "ALL DONE", "example.com")
 		l.until("it opens no browser without this app", func() bool { return w.shows("open your browser") })
 	}
+	bound := func() (keys string) { // to us, without another program on the screen
+		cmd := exec.Command("tmux", "list-keys", "-T", "root")
+		cmd.Env = append(os.Environ(), "TMUX_TMPDIR="+l.dir+"/tmux")
+		out, _ := cmd.Output()
+		for _, line := range strings.Split(string(out), "\n") {
+			if f := strings.Fields(line); strings.Contains(line, "@wirepaste-link") || len(f) > 4 && f[3] == "C-MouseDown1Pane" && f[4] == "swap-pane" {
+				keys += f[3] + " " + f[4] + ","
+			}
+		}
+		return keys
+	}
+	before := ""
+	if tmux {
+		before = bound() // tmux 3.4 does nothing with Ctrl+click, newer ones swap panes
+	}
 	pc.connect()
-	pc.ok("settings", object{"settings": object{"open": true}})
+	pc.ok("settings", object{"settings": object{"open": true, "openClick": choice}})
 	l.until("it is set up", func() bool {
 		return exists(filepath.Join(l.server, ".local", "bin", "wirepaste-open")) && pc.link()["state"] == "connected"
 	})
@@ -1232,6 +1248,18 @@ func claudeClick(t *testing.T, tmux bool) {
 	if got, _ := os.ReadFile(pc.opened()); string(got) != "hello\n" {
 		t.Errorf("got %q", got)
 	}
+	if !tmux {
+		return
+	}
+	other := map[string]string{"": "ctrl", "ctrl": ""}[choice]
+	want := map[string]string{"": "M-MouseDown1Pane set-option," + before, "ctrl": "C-MouseDown1Pane set-option,"}
+	if got := bound(); got != want[choice] {
+		t.Errorf("tmux has %q, want %q", got, want[choice])
+	}
+	pc.ok("settings", object{"settings": object{"open": true, "openClick": other}})
+	l.until("tmux knows the other click", func() bool { return bound() == want[other] })
+	pc.ok("settings", object{"settings": object{"open": false, "openClick": other}})
+	l.until("tmux is as before", func() bool { return bound() == before })
 }
 
 func TestE2ECodex(t *testing.T) {

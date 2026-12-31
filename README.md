@@ -28,7 +28,7 @@ Get the file for your computer from the [latest release](https://github.com/Seon
 
 Type what you type after `ssh`, for example `me@gpu-box` or `-p 2222 -i key.pem ubuntu@10.0.0.5`, and press **Connect**.
 Then copy a screenshot or an image file, and in Claude Code or Codex press **Ctrl+V** (Windows, Linux) or **Option+V** (macOS,
-where Ctrl+V works too). **Settings** in the window has other keys.
+where Ctrl+V works too). **Settings** in the window has other keys, and the language: English or Korean.
 
 You can close the window. wirepaste starts when you log in and reconnects by itself. Open it again to add a server, test a
 connection, update or uninstall. On Windows it also has an icon next to the clock, and you can pin it to the taskbar. The server
@@ -41,14 +41,22 @@ Over SSH, a link to a file on the server leads nowhere, and Claude Code answers 
 
 | Where you work | Do this | On |
 |---|---|---|
-| In tmux, in any program | **Alt+click** | links, and also plain addresses, folders and file names such as `src/main.go:12` |
+| In tmux, in any program | **Alt+click**, or Ctrl+click if you choose that | links, and also plain addresses, folders and file names such as `src/main.go:12` |
 | In Claude Code without tmux | **Ctrl+click** | links |
 | In a shell | `wirepaste-open <address, file or folder>` | |
 | In the window of wirepaste | **Files** | your home folder on the server |
 
 Web pages open in your browser. Images, PDFs and text files open as read-only copies, which are deleted after a day; code and
 scripts open as text. For a folder, or a file that cannot be opened directly, such as an archive, a window shows the files of the
-server. You can look around there, open files, and download what you want to keep. It works in sessions that are open already. It is off at first, because it also lets the server do these things: see [Security](#security).
+server. You can look around there, open files, and download what you want to keep. In Windows Terminal, hold Alt and move the mouse
+over the text: what a click would open is marked.
+
+**Alt or Ctrl?** With Alt, Ctrl+click stays what it is in your terminal, tmux and Claude Code. With Ctrl, everything still opens once:
+wirepaste takes the click in tmux before Claude Code sees it. tmux then no longer swaps panes with Ctrl+click. In Windows Terminal, click
+once the text is marked. Without a mark the terminal takes a click on a link for itself: it opens web pages, but refuses files. On macOS
+there is no such choice, because Ctrl+click is the right button there.
+
+It works in sessions that are open already. It is off at first, because it also lets the server do these things: see [Security](#security).
 
 ## How it compares
 
@@ -89,14 +97,18 @@ has a clipboard and nothing else. A line in `~/.codex/.env` (`WAYLAND_DISPLAY`) 
 
 Windows Terminal keeps Ctrl+V for itself and has nothing to paste when there is only an image. So on Windows the app takes the key at
 that moment and presses Alt+V in its place, which Claude Code on the server has learned and Codex knows. It does this only while a
-terminal is in front, a server is connected and the clipboard holds an image without text. It asks Windows for this one key and does
-not see any other.
+terminal is in front, a server is connected and the clipboard holds an image without text. It asks Windows for this one key and has
+no keyboard hook.
 
 For links, a line in Claude Code's `settings.json` (`BROWSER`) names a program of wirepaste, `wirepaste-open`. For files, Claude Code
 runs `dbus-send` to ask a file manager, so wirepaste puts its own `dbus-send` next to its `wl-paste`; every other call goes on to the
-real one. In tmux, wirepaste binds Alt+click in the running server, and leaves your `tmux.conf` alone. Folders and files
+real one. In tmux, wirepaste binds Alt+click or Ctrl+click in the running server, and leaves your `tmux.conf` alone. Folders and files
 come over a second ssh connection. It stays open while Links and files is on, so that a click does not wait for a login, and a big
 file does not keep a paste waiting. A file over 100 MB that you download gets a connection of its own.
+
+The mark in Windows Terminal comes from the app on your computer. While Alt is down, it asks the terminal where its rows are, and the
+server what an Alt+click in that row and column would open. It draws the mark if the terminal shows the same text there. Alt+click goes
+through the mark to tmux. If you chose Ctrl+click, the mark takes it, because Windows Terminal would keep a click on a link.
 
 If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
 cannot tell them apart, for example behind one router, it asks the one you came to last.
@@ -138,8 +150,8 @@ that a change there is noticed early.
 - On macOS, Option+V reaches Codex only if your terminal uses Option as the Alt or Meta key. Ctrl+V always does. Codex knows no other
   keys than these two.
 - On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
-- Links and files: tmux needs `set -g mouse on`, and a binding of your own for Alt+click stays. Windows Terminal takes Ctrl+click on a
-  link for itself and refuses those to files, so use tmux and Alt+click there. Without tmux, Claude Code has to draw in full screen
+- Links and files: tmux needs `set -g mouse on`, and a binding of your own for that click stays. Windows Terminal takes Ctrl+click on a
+  link for itself and refuses those to files, so use tmux there. Without tmux, Claude Code has to draw in full screen
   (`/tui fullscreen`). Files over 100 MB can only be downloaded. Addresses such as `localhost:3000` belong to the server and do not open.
   Neither do logins that end at one; Claude Code then shows an address and asks for the code, as it does without wirepaste.
 - Claude Code or Codex has to run on the server you connected, not on another one behind it.
