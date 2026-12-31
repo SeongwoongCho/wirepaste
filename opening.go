@@ -259,10 +259,10 @@ func (*tooBig) Error() string { return "this file is big" }
 // shrinks tries it with the start of a file.
 func shrinks(start []byte) bool {
 	var small bytes.Buffer
-	z, _ := flate.NewWriter(&small, flate.DefaultCompression) // as ssh does it
+	z, _ := flate.NewWriter(&small, flate.HuffmanOnly) // the other levels sometimes give up on what this one shrinks
 	z.Write(start)
 	z.Close()
-	return small.Len() < len(start)*7/10
+	return small.Len() < len(start)*3/4
 }
 
 var errCutOff = errors.New("the file did not arrive completely")
