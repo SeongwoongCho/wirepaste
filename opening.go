@@ -44,12 +44,15 @@ func openedDir() string { return filepath.Join(appDir(), "opened") }
 // opens answers a request from the server at once and does the work afterwards.
 func (l *Link) opens(ctx context.Context, encoded string) (answer string) {
 	data, err := base64.StdEncoding.DecodeString(encoded)
-	target := string(data)
-	switch {
-	case !openHere.Load():
-		return "off"
-	case err != nil:
+	if err != nil {
 		return "address"
+	}
+	return l.openTarget(ctx, string(data))
+}
+
+func (l *Link) openTarget(ctx context.Context, target string) (answer string) {
+	if !openHere.Load() {
+		return "off"
 	}
 	name, file := path.Base(target), strings.HasPrefix(target, "/")
 	if !file {

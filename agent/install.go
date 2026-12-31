@@ -120,7 +120,7 @@ func install(args []string) error {
 		}
 	}
 	if has(args, "open") {
-		res.Warnings = append(res.Warnings, setUpOpen(dir, env, settings)...)
+		res.Warnings = append(res.Warnings, setUpOpen(dir, env, settings, option(args, "click"))...)
 	} else if id := option(args, "noopen"); okID.MatchString(id) && others(id)+elsewhere("") == 0 {
 		forgetOpen(dir, env)
 	}

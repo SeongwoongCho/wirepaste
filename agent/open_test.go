@@ -97,7 +97,7 @@ func TestSetUpOpen(t *testing.T) {
 	env := environment{Path: []string{bin, system}}
 	before := files(home)
 	for i := 0; i < 2; i++ {
-		if w := setUpOpen(bin, env, true); len(w) != 0 {
+		if w := setUpOpen(bin, env, true, ""); len(w) != 0 {
 			t.Error("warnings:", w)
 		}
 	}
@@ -109,13 +109,13 @@ func TestSetUpOpen(t *testing.T) {
 	if after := files(home); after != before {
 		t.Errorf("left behind:\n%s\nbefore:\n%s", after, before)
 	}
-	if w := setUpOpen(bin, environment{Path: []string{system, bin}}, true); len(w) != 1 || w[0] != "openfiles "+filepath.Join(system, dbusSend) {
+	if w := setUpOpen(bin, environment{Path: []string{system, bin}}, true, ""); len(w) != 1 || w[0] != "openfiles "+filepath.Join(system, dbusSend) {
 		t.Error("the other dbus-send comes first:", w)
 	}
 	forgetOpen(bin, env)
 	theirs := filepath.Join(bin, dbusSend)
 	os.WriteFile(theirs, []byte("#!/bin/sh\n"), 0o755)
-	if w := setUpOpen(bin, env, true); len(w) != 1 || w[0] != "openfiles "+theirs {
+	if w := setUpOpen(bin, env, true, ""); len(w) != 1 || w[0] != "openfiles "+theirs {
 		t.Error("somebody else's dbus-send:", w)
 	}
 	forgetOpen(bin, env)

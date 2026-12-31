@@ -9,8 +9,10 @@ import (
 
 // settings are what the user can change in the window.
 type settings struct {
+	Language      string `json:"language,omitempty"`      // en or ko; empty is that of this system
 	PasteKey      string `json:"pasteKey,omitempty"`      // such as "alt+v"; empty is the default of this system
 	Open          bool   `json:"open,omitempty"`          // links and files that are clicked on a server open here
+	OpenClick     string `json:"openClick,omitempty"`     // in tmux: "ctrl" is Ctrl+click, empty is Alt+click
 	NoTray        bool   `json:"noTray,omitempty"`        // Windows: no icon next to the clock
 	HideMinimized bool   `json:"hideMinimized,omitempty"` // Windows: a minimized window leaves the taskbar
 }
@@ -33,6 +35,15 @@ func okPasteKey(key, system string) bool {
 	}
 	return ok.MatchString(key) && !strings.Contains(neverPaste, " "+key+" ")
 }
+
+var (
+	languages  = []string{"", "en", "ko"}
+	openClicks = []string{"", "ctrl"}
+)
+
+var chosenClick atomic.Value // the click in the settings
+
+func openClick() string { click, _ := chosenClick.Load().(string); return click }
 
 var chosenKey atomic.Value // the paste key in the settings
 

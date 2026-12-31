@@ -246,7 +246,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 	l.mu.Lock()
 	age := max(0, int(time.Now().Round(0).Sub(l.since).Seconds()))
 	l.mu.Unlock()
-	cmd := t.command(ctx, nil, t.agent("run", l.id, strconv.Itoa(age)), "ServerAliveInterval=5", "ServerAliveCountMax=3")
+	cmd := t.command(ctx, nil, t.agent("run", l.id, strconv.Itoa(age), "click="+t.Click), "ServerAliveInterval=5", "ServerAliveCountMax=3")
 	stderr := &capped{}
 	cmd.Stderr = stderr
 	in, err := cmd.StdinPipe()
@@ -305,7 +305,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 		switch {
 		case verb == "READY" && !connected:
 			tooSlow.Stop()
-			if n < wire.AgentVersion || t.Bound != serverKey() || t.Opens != openHere.Load() { // the settings have changed
+			if n < wire.AgentVersion || t.Bound != serverKey() || t.Opens != openHere.Load() || t.Opens && t.Click != openClick() { // the settings have changed
 				outcome = &sshError{Code: "old"}
 				break
 			}

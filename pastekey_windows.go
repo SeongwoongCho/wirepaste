@@ -14,7 +14,7 @@ import (
 // terminal passes on.
 //
 // It asks Windows for this one key, and only while a terminal is in front, an image is in the clipboard and a server is
-// connected. It does not see any other key.
+// connected. There is no hook that would see other keys.
 
 var (
 	registerHotKey       = user32.NewProc("RegisterHotKey")
@@ -50,9 +50,7 @@ func front() string {
 	if window == 0 {
 		return ""
 	}
-	var name [1024]uint16
-	getClassName.Call(window, uintptr(unsafe.Pointer(&name)), 256)
-	if syscall.UTF16ToString(name[:]) == "ConsoleWindowClass" {
+	if classOf(window) == "ConsoleWindowClass" {
 		return "console"
 	}
 	var id uint32
@@ -63,11 +61,18 @@ func front() string {
 		return ""
 	}
 	defer syscall.CloseHandle(syscall.Handle(process))
+	var name [1024]uint16
 	size := uint32(len(name))
 	if ok, _, _ := queryFullProcessName.Call(process, 0, uintptr(unsafe.Pointer(&name)), uintptr(unsafe.Pointer(&size))); ok == 0 {
 		return ""
 	}
 	return strings.TrimSuffix(strings.ToLower(filepath.Base(syscall.UTF16ToString(name[:]))), ".exe")
+}
+
+func classOf(window uintptr) string {
+	var name [257]uint16
+	getClassName.Call(window, uintptr(unsafe.Pointer(&name)), uintptr(len(name)))
+	return syscall.UTF16ToString(name[:])
 }
 
 // wanted says whether the paste key has to come to this app now. Text in the clipboard belongs to the terminal.
@@ -168,7 +173,6 @@ func pressAltV(ctrl, alt, shift bool) (events []int) {
 // paste runs when the user has pressed the paste key.
 func (d *desktop) paste() {
 	key := d.registered
-	held := func(key uintptr) bool { state, _, _ := keyState.Call(key); return state&0x8000 != 0 }
 	events := pressAltV(held(keyCtrl), held(keyAlt), held(keyShift))
 	if key == "" || !d.wanted(key) { // another window has come to the front just now, and the key belongs there
 		d.register()

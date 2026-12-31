@@ -26,6 +26,7 @@ import (
 //	<id> list <folder>  the folder: a line of JSON, and more of them while more becomes known
 //	<id> open <file>    the file, or only its start if it does not open directly on the user's computer
 //	<id> save <file>    the file, or only its start if it is so big that it needs a connection of its own
+//	<id> hover <place>  what an Alt+click there would open, see hover.go
 //	<id> stop           nobody waits for this answer any more
 //
 // Names are in base64. Answers arrive in pieces, "<id> <length>\n" and the bytes, so that a big file does not hold up
@@ -69,6 +70,8 @@ func serveFiles() error {
 			a := &answer{ctx, f[0], out}
 			if f[1] == "list" {
 				list(ctx, string(name), func(l listing) { a.line("", l) })
+			} else if f[1] == "hover" {
+				a.line("", hover(ctx, string(name)))
 			} else if err := sendFile(a, string(name), f[1]); err != nil {
 				a.line(mark, fileHead{Problem: err.Error()})
 			}

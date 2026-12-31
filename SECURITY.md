@@ -33,7 +33,7 @@ The key has the `restrict` option but no passphrase, because the app has to conn
 | The server | One file, `wl-paste`, in `~/.local/bin` or next to `claude` in your home folder, and sockets in `~/.cache/wirepaste`. The line with the app's key in `authorized_keys`, if it was needed. Another tool's `wl-paste` is renamed only if you agree |
 | For root, or in a container | `/usr/local/bin/wl-paste` instead, if no folder below the home folder is in `PATH`. Only root can run it |
 | Claude Code | From Windows and macOS: one Alt+V line in `keybindings.json`, and from macOS one for `√`, which Option+V types in many terminals. If you choose another key on macOS or Linux, a line for that one |
-| With Links and files turned on | On the server: two links to `wl-paste` in the same folder, `wirepaste-open` and `dbus-send`, and `BROWSER` in the `env` of Claude Code's `settings.json`. If you have another `BROWSER` there, it stays. In your running tmux servers, a binding for Alt+click, if there is none; `tmux.conf` is not changed. On your computer: copies of opened files in the app's folder, for a day |
+| With Links and files turned on | On the server: two links to `wl-paste` in the same folder, `wirepaste-open` and `dbus-send`, and `BROWSER` in the `env` of Claude Code's `settings.json`. If you have another `BROWSER` there, it stays. In your running tmux servers, a binding for Alt+click, if there is none, or for Ctrl+click, if you chose that and it only swaps panes as usual; `tmux.conf` is not changed. On your computer: copies of opened files in the app's folder, for a day |
 | Codex, if it is there | In its settings folder, usually `~/.codex`: `WAYLAND_DISPLAY` in `.env`, and in `config.toml` an entry that empties it for the commands Codex runs. In a container also an empty `SSH_TTY` in `.env`, so that Codex copies text through the terminal. All of these lines end with `# wirepaste`. If a file is written in a way that is not safe to change, it is left alone and the window says so |
 
 **Uninstall** takes all of it back, except the lines for Alt+V and `√`, and `known_hosts`. If a server cannot be reached, the window lists what to
@@ -57,5 +57,10 @@ delete there by hand.
   An update comes from the releases of this repository over https, and is started only if it has the SHA-256 that GitHub states for it.
 - On Windows the app takes over the paste key while a terminal is in front, a server is connected and an image is in the clipboard. It
   registers this one key with `RegisterHotKey`. There is no keyboard hook, so it cannot see what you type.
+- With Links and files turned on, the app also looks whether Alt, Ctrl or Shift is down while a Windows Terminal is in front. While you
+  hold Alt, or Ctrl if you chose Ctrl+click, it sends the row and the column under the mouse to the servers you are connected to, and marks what they say a click would
+  open. To find out whether the terminal shows that server at all, it reads the text in the place of the mark. That text stays on your
+  computer. With Ctrl+click, a click on the mark goes to the app and opens what was marked, by the same rules as everything else. The app
+  sees no other clicks.
 
 Tests for most of these points are in [`unit_test.go`](unit_test.go) and [`e2e_test.go`](e2e_test.go).

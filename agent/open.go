@@ -174,11 +174,11 @@ func settingsFile(env environment) string {
 
 // setUpOpen puts the two links next to our wl-paste and tells Claude Code about the one for web pages. Sessions that
 // are open already notice both.
-func setUpOpen(dir string, env environment, claude bool) (warnings []string) {
+func setUpOpen(dir string, env environment, claude bool, click string) (warnings []string) {
 	defer func() {
-		bindClick(filepath.Join(dir, program), false) // an older one may look different
-		if bindClick(filepath.Join(dir, program), true) {
-			warnings = append(warnings, "openclick")
+		unbindClick() // an older one may look different
+		if bindClick(filepath.Join(dir, program), click) {
+			warnings = append(warnings, strings.TrimSpace("openclick "+click))
 		}
 	}()
 	for _, name := range []string{opener, dbusSend} {
@@ -211,7 +211,7 @@ func forgetOpen(dir string, env environment) {
 			os.Remove(filepath.Join(dir, name))
 		}
 	}
-	bindClick(filepath.Join(dir, program), false) // at the end: a running connection binds it while the links are there
+	unbindClick() // at the end: a running connection binds it while the links are there
 }
 
 // member finds the value of a key in a JSON object: where it starts and ends, or zeros. ok is false if data is not an
