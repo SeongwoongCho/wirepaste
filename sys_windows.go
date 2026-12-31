@@ -112,6 +112,33 @@ func openOutside(target string) error {
 	return nil
 }
 
+// downloads asks for the folder, because people move it to another drive.
+func downloads() string {
+	id := &syscall.GUID{Data1: 0x374DE290, Data2: 0x123F, Data3: 0x4565, Data4: [8]byte{0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B}}
+	var path *[32 << 10]uint16
+	knownFolder.Call(uintptr(unsafe.Pointer(id)), 0, 0, uintptr(unsafe.Pointer(&path)))
+	if path == nil {
+		return filepath.Join(homeDir(), "Downloads")
+	}
+	defer freeMemory.Call(uintptr(unsafe.Pointer(path)))
+	n := 0
+	for path[n] != 0 {
+		n++
+	}
+	return syscall.UTF16ToString(path[:n])
+}
+
+func showInFolder(file string) error {
+	cmd := exec.Command("explorer")
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `explorer /select,"` + file + `"`} // no file name holds a quote
+	return cmd.Start()
+}
+
+// markDownloaded makes Windows ask before it runs something from this file, as for a file from a browser.
+func markDownloaded(file string) {
+	os.WriteFile(file+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0o600)
+}
+
 // Windows does not show the arguments of a program to other ordinary users.
 func sameUser(client, server string) bool { return true }
 
@@ -244,6 +271,8 @@ var (
 	globalSize       = kernel32.NewProc("GlobalSize")
 	expandVariables  = kernel32.NewProc("ExpandEnvironmentStringsW")
 	moveMemory       = kernel32.NewProc("RtlMoveMemory")
+	knownFolder      = shell32.NewProc("SHGetKnownFolderPath")
+	freeMemory       = ole32.NewProc("CoTaskMemFree")
 	shellExecute     = shell32.NewProc("ShellExecuteExW")
 	dragQueryFile    = shell32.NewProc("DragQueryFileW")
 )

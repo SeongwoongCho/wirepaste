@@ -14,12 +14,13 @@
 //
 //	run        holds one connection; stdin and stdout are the ssh link
 //	install    copies itself into a folder of the user's PATH
-//	read       sends a file that the user has clicked
+//	files      sends folders and files that the user has clicked, over a second connection, see files.go
+//	read       sends one big file
 //	check      looks for wl-paste the way a terminal does and fetches the clipboard once
 //	uninstall  removes what install created
 //
 // Lines on the link, agent to app: "READY <version>", "PEERS <n>", "TYPES <id>", "GET <id>",
-// "PNG <id>", "OPEN <id> <base64>" with a web address or the full path of a file. App to agent: "<id> <MIME type>|none"
+// "PNG <id>", "OPEN <id> <base64>" with a web address or the full path of a file, or of a folder with a slash at the end. App to agent: "<id> <MIME type>|none"
 // for TYPES, "<id> <base64>|none" for the image as it is (GET) or as a PNG, "<id> ok" or the reason why not for OPEN,
 // and an empty line every few seconds to show that it is still there.
 package main
@@ -82,6 +83,8 @@ func main() {
 		err = run(connection(args), age(args))
 	case "install":
 		err = install(args)
+	case "files":
+		err = serveFiles()
 	case "read":
 		err = read(args)
 	case "check":
@@ -367,7 +370,7 @@ func run(id string, age time.Duration) error {
 	}
 
 	fmt.Printf("\nREADY %d\n", wire.AgentVersion) // the line break ends an unfinished greeting of the shell
-	peers := 0
+	peers, ticks := 0, 0
 	tick := time.NewTicker(3 * time.Second)
 	for {
 		select {
@@ -387,6 +390,9 @@ func run(id string, age time.Duration) error {
 			os.Chtimes(sock, time.Now(), since) // the first time says "alive" to servers that share this home folder
 			for _, w := range codex {
 				w.keep(false)
+			}
+			if ticks++; ticks%5 == 1 && opensHere(self) { // a tmux that has been started since
+				bindClick(self, true)
 			}
 			if n := others(id[:8]); n != peers {
 				peers = n

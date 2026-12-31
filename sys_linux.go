@@ -48,6 +48,18 @@ func openOutside(target string) error {
 	}
 }
 
+func downloads() string {
+	if out, err := output(quick, "xdg-user-dir", "DOWNLOAD"); err == nil {
+		if dir := strings.TrimSpace(string(out)); filepath.IsAbs(dir) && dir != homeDir() {
+			return dir
+		}
+	}
+	return filepath.Join(homeDir(), "Downloads")
+}
+
+func showInFolder(file string) error { return openOutside(filepath.Dir(file)) }
+func markDownloaded(string)          {}
+
 // sameUser reads from the kernel which user opened a connection to the window.
 func sameUser(client, server string) bool {
 	data, err := os.ReadFile("/proc/net/tcp")

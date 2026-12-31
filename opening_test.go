@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -74,8 +76,9 @@ func TestNameHere(t *testing.T) {
 		{"/x/console.log", text, "console.log.txt"},
 		{"/x/" + strings.Repeat("a", 300) + ".txt", text, strings.Repeat("a", 80) + ".txt"},
 		{"/x/tool.exe", zero, ""},
-		{"/x/archive.zip", "PK\x03\x04\x00", ""},
 		{"/x/tool.png", zero, ""},
+		{"/x/a.zip", "PK\x03\x04\x00", ""},
+		{"/x/a.txt. ", text, "a.txt. .txt"},
 	} {
 		if got, ok := nameHere(c.file, []byte(c.start)); got != c.want || ok != (c.want != "") {
 			t.Errorf("%q: got %q %v, want %q", c.file, got, ok, c.want)
@@ -94,12 +97,14 @@ func TestReceive(t *testing.T) {
 		"empty":             {head(0), "", ""},
 		"cut off":           {head(9) + "hello", "", "cut"},
 		"no answer":         {"Welcome\n", "", "cut"},
-		"too big":           {head(maxOpen+1) + "hello", "", "openbig"},
-		"negative":          {head(-1) + "hello", "", "openbig"},
+		"too big":           {head(wire.MaxOpen+1) + "hello", "", "openbig"},
+		"negative":          {head(-1) + "hello", "", "cut"},
 		"a program":         {head(4) + "MZ\x00\x01", "", "openkind"},
+		"the start of text": {fmt.Sprintf("\n%s{\"size\":%d,\"part\":true}\n", wire.Mark, wire.MaxOpen+1) + long, "", "openbig"},
+		"a problem":         {"\n" + wire.Mark + `{"size":0,"problem":"no such file"}` + "\n", "", "remote"},
 	} {
 		dir := t.TempDir()
-		file, err := receive(strings.NewReader(c.stream), "/x/a.txt", dir)
+		file, err := receive(strings.NewReader(c.stream), "/x/a.txt", dir, nil)
 		var e *sshError
 		code := ""
 		if errors.As(err, &e) {
@@ -170,6 +175,68 @@ func TestThrottle(t *testing.T) {
 	}
 }
 
+func TestReceiveToSave(t *testing.T) {
+	l, dir := &Link{}, t.TempDir()
+	name, err := receive(strings.NewReader("\n"+wire.Mark+"{\"size\":4}\nMZ\x00\x01"), "/x/tool.exe", dir, l)
+	if data, _ := os.ReadFile(filepath.Join(dir, name)); err != nil || name != "tool.exe" || string(data) != "MZ\x00\x01" {
+		t.Errorf("%q %q %v", name, data, err)
+	}
+	if l.saved.Load() != 4 || l.saveSize.Load() != 4 {
+		t.Error("progress:", l.saved.Load(), l.saveSize.Load())
+	}
+	for start, want := range map[string]bool{strings.Repeat("a line of a log\n", 500): true, random(4000): true, string(noise(8000)): false} {
+		_, err := receive(strings.NewReader("\n"+wire.Mark+"{\"size\":999999999,\"part\":true}\n"+start), "/x/big", dir, l)
+		var big *tooBig
+		if !errors.As(err, &big) || big.shrinks != want {
+			t.Errorf("%.20q: %+v %v", start, big, err)
+		}
+	}
+}
+
+func TestNameSaved(t *testing.T) {
+	for in, want := range map[string]string{
+		"/x/run.sh": "run.sh", "/x/a b.tar.gz": "a b.tar.gz", "/x/보고서.zip": "보고서.zip", "/x/a:b?.zip": "a_b_.zip",
+		"/x/a.LNK": "a.LNK.download", "/x/a.library-ms": "a.library-ms.download", "/x/a.url. ": "a.url.download",
+		"/x/Desktop.ini": "Desktop.ini.download", "/x/con.txt": "_con.txt", "/x/a\u202efdp.exe": "a_fdp.exe", "/x/...": "_",
+	} {
+		if got := nameSaved(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	dir := t.TempDir()
+	for _, want := range []string{"a.tar.gz", "a (2).tar.gz", "a (3).tar.gz"} {
+		p := freeName(filepath.Join(dir, "a.tar.gz"))
+		if filepath.Base(p) != want {
+			t.Errorf("got %q, want %q", p, want)
+		}
+		os.WriteFile(p, nil, 0o600)
+	}
+	if d := downloads(); !filepath.IsAbs(d) {
+		t.Error("downloads:", d)
+	}
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "a.zip")
+		os.WriteFile(p, []byte("x"), 0o600)
+		markDownloaded(p)
+		if data, _ := os.ReadFile(p + ":Zone.Identifier"); !strings.Contains(string(data), "ZoneId=3") {
+			t.Errorf("not marked as a download: %q", data)
+		}
+	}
+}
+
+func TestFilesPageLanguages(t *testing.T) {
+	keys := func(name string) string {
+		_, text, _ := strings.Cut(filesPage, "const "+name+" = {\n")
+		text, _, _ = strings.Cut(text, "\n};")
+		return fmt.Sprint(regexp.MustCompile(`(?m)(?:^\s+|", |`+"`, )([a-zA-Z]+): (?:[\"{`(]|[a-z]+ =>)").FindAllString(text, -1))
+	}
+	names := regexp.MustCompile(`[a-zA-Z]+:`)
+	en, ko := fmt.Sprint(names.FindAllString(keys("en"), -1)), fmt.Sprint(names.FindAllString(keys("ko"), -1))
+	if en != ko || strings.Count(en, " ") < 20 {
+		t.Errorf("different texts:\n%s\n%s", en, ko)
+	}
+}
+
 func TestForgetOpened(t *testing.T) {
 	home := t.TempDir()
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
@@ -205,4 +272,10 @@ func FuzzNameHere(f *testing.F) {
 			t.Errorf("%q became %q", file, name)
 		}
 	})
+}
+
+func noise(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
 }

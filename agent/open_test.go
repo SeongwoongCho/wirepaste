@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestBrowserSetting(t *testing.T) {
@@ -153,7 +156,12 @@ func TestFileToOpen(t *testing.T) {
 			t.Errorf("%q: got %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"pipe", dir, "nothing", "file://elsewhere" + dir + "/x.go", "mailto:a@b.example", "/dev/zero"} {
+	for in, want := range map[string]string{dir: dir + "/", "file://" + dir + "/": dir + "/", "/": "/"} {
+		if got, err := fileToOpen(in); err != nil || got != want {
+			t.Errorf("%q: got %q %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"pipe", "nothing", "file://elsewhere" + dir + "/x.go", "mailto:a@b.example", "/dev/zero"} {
 		if got, err := fileToOpen(in); err == nil {
 			t.Errorf("%q: opened as %q", in, got)
 		}
@@ -283,5 +291,77 @@ func TestAsk(t *testing.T) {
 		if text, err := run(program, nil, flag, "read", base64.RawURLEncoding.EncodeToString([]byte(p))); err == nil {
 			t.Errorf("read %s: %.80q", p, text)
 		}
+	}
+}
+
+// listed returns every state of a folder that is sent.
+func listed(dir string) (all []listing) {
+	list(context.Background(), dir, func(l listing) { all = append(all, l) })
+	return all
+}
+
+func TestList(t *testing.T) {
+	dir := t.TempDir()
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "a \"b\"\n한.txt"), []byte("hello"), 0o600)
+	os.Symlink("sub", filepath.Join(dir, "link"))
+	os.Symlink("nothing", filepath.Join(dir, "dead"))
+	os.WriteFile(filepath.Join(dir, "z\xff"), nil, 0o600)
+	got := listed(dir + "/sub/..")
+	text := ""
+	for _, e := range got[len(got)-1].Entries {
+		text += strings.TrimSpace(asJSON([]any{e.Name, e.Dir, e.Name == "dead" || e.Dir || e.Size > 0}))
+	}
+	if want := `["a \"b\"\n한.txt",false,true]["dead",false,true]["link",true,true]["sub",true,true]["z�",false,false]`; text != want || got[0].Path != dir || got[0].Problem != "" {
+		t.Errorf("got  %s\nwant %s\n%+v", text, want, got)
+	}
+	if got := listed(dir + "/nothing"); len(got) != 1 || got[0].Problem == "" || got[0].Entries == nil || got[0].Partial {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestListBigFolder(t *testing.T) {
+	dir := t.TempDir()
+	for i := range maxEntries + 500 {
+		os.WriteFile(filepath.Join(dir, fmt.Sprintf("%05d", i)), nil, 0o600)
+	}
+	all := listed(dir)
+	got := all[len(all)-1]
+	if n := len(got.Entries); n != maxEntries || got.Entries[0].Name != "00000" || got.Entries[n-1].Name != fmt.Sprintf("%05d", n-1) || got.More != 500 || got.Cut || got.Partial {
+		t.Error(n, got.Entries[0], got.Entries[n-1], got.More, got.Cut, got.Partial)
+	}
+}
+
+// On a network drive one file may never answer. The others are shown anyway, and stop ends it.
+func TestListSlowDrive(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a", "b", "stuck", "z"} {
+		os.WriteFile(filepath.Join(dir, name), nil, 0o600)
+	}
+	stuck, reached := make(chan bool), make(chan bool)
+	stat = func(p string) (os.FileInfo, error) {
+		if filepath.Base(p) == "stuck" {
+			close(reached)
+			<-stuck
+		}
+		return os.Stat(p)
+	}
+	defer func() { stat = os.Stat }()
+	ctx, stop := context.WithCancel(context.Background())
+	var got []listing
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		list(ctx, dir, func(l listing) { got = append(got, l); stop() })
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waits")
+	}
+	<-reached
+	close(stuck)
+	if len(got) != 1 || !got[0].Partial || len(got[0].Entries) != 3 {
+		t.Errorf("%+v", got)
 	}
 }

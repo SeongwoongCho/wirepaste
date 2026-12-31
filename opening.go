@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -30,12 +30,11 @@ import (
 // Links and files that the user clicks on the server open here, if the user has turned that on. The server is not
 // trusted with it: any program there can ask. So this side decides what is opened, and as what. A web page goes to the
 // browser. A file is fetched, and its content decides how it is called here: a script arrives as a .txt and is shown,
-// not run.
+// not run. For anything else, such as an archive or a folder, the window with the files of the server opens.
 
 var openHere atomic.Bool // the setting
 
 const (
-	maxOpen   = 100 << 20
 	fetchTime = 10 * time.Minute
 	keepOpen  = 24 * time.Hour // how long the copies stay on this computer
 )
@@ -68,7 +67,7 @@ func (l *Link) opens(ctx context.Context, encoded string) (answer string) {
 		defer clicks.end()
 		var err error
 		if file {
-			err = l.openFile(ctx, target)
+			err = l.showFile(ctx, target)
 		} else {
 			err = openOutside(target)
 		}
@@ -179,12 +178,32 @@ func (l *Link) openFile(ctx context.Context, file string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, fetchTime)
 	defer cancel()
-	name, err := l.get().fetch(ctx, file, dir)
+	var name string
+	err := l.ask(ctx, "open", file, func(from io.Reader) (err error) {
+		name, err = receive(from, file, dir, nil)
+		return err
+	})
+	if errors.Is(err, errCutOff) {
+		err = &sshError{Code: "remote", Detail: err.Error()}
+	}
 	if err == nil {
 		err = openOutside(filepath.Join(dir, name))
 	}
 	if err != nil {
 		os.RemoveAll(dir)
+	}
+	return err
+}
+
+// showFile opens a file, or the window with the files of the server where this one cannot be opened.
+func (l *Link) showFile(ctx context.Context, file string) error {
+	if strings.HasSuffix(file, "/") {
+		return l.show(file, "")
+	}
+	err := l.openFile(ctx, file)
+	var e *sshError
+	if errors.As(err, &e) && (e.Code == "openkind" || e.Code == "openbig") {
+		return l.show(path.Dir(file), path.Base(file))
 	}
 	return err
 }
@@ -199,11 +218,16 @@ func forgetOpened(age time.Duration) {
 	}
 }
 
-// fetch copies a file from the server into dir and returns its name there.
-func (t Target) fetch(ctx context.Context, file, dir string) (name string, err error) {
+// fetchAlone copies a big file over a connection of its own, so that it does not slow down folders and other files.
+// Compression only pays for a file that shrinks: it is slower than a fast network.
+func (t Target) fetchAlone(ctx context.Context, file, dir string, saver *Link, shrinks bool) (name string, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := t.command(ctx, nil, t.agent("read", base64.RawURLEncoding.EncodeToString([]byte(file))))
+	opts := []string{"ServerAliveInterval=15", "ServerAliveCountMax=2"}
+	if !shrinks {
+		opts = append(opts, "Compression=no")
+	}
+	cmd := t.command(ctx, nil, t.agent("read", base64.RawURLEncoding.EncodeToString([]byte(file))), opts...)
 	stderr := &capped{}
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
@@ -213,7 +237,7 @@ func (t Target) fetch(ctx context.Context, file, dir string) (name string, err e
 	if err := cmd.Start(); err != nil {
 		return "", explain(ctx, err, "")
 	}
-	name, err = receive(out, file, dir)
+	name, err = receive(out, file, dir, saver)
 	if err != nil && !errors.Is(err, errCutOff) { // the rest is of no use
 		cancel()
 		cmd.Wait()
@@ -227,12 +251,30 @@ func (t Target) fetch(ctx context.Context, file, dir string) (name string, err e
 	return name, nil
 }
 
+// tooBig is a file that needs a connection of its own.
+type tooBig struct{ shrinks bool }
+
+func (*tooBig) Error() string { return "this file is big" }
+
+// shrinks tries it with the start of a file.
+func shrinks(start []byte) bool {
+	var small bytes.Buffer
+	z, _ := flate.NewWriter(&small, flate.DefaultCompression) // as ssh does it
+	z.Write(start)
+	z.Close()
+	return small.Len() < len(start)*7/10
+}
+
 var errCutOff = errors.New("the file did not arrive completely")
 
-// receive reads what "read" in agent/open.go sends.
-func receive(from io.Reader, file, dir string) (name string, err error) {
+// receive reads what sendFile in agent/files.go sends.
+func receive(from io.Reader, file, dir string, saver *Link) (name string, err error) {
 	in := bufio.NewReaderSize(from, 64<<10)
-	var head struct{ Size int64 }
+	var head struct {
+		Size    int64
+		Part    bool
+		Problem string
+	}
 	for found := false; !found; { // after the greeting of the shell
 		line, err := in.ReadSlice('\n')
 		if err != nil && err != bufio.ErrBufferFull {
@@ -241,19 +283,34 @@ func receive(from io.Reader, file, dir string) (name string, err error) {
 		text, ok := bytes.CutPrefix(line, []byte(wire.Mark))
 		found = ok && json.Unmarshal(text, &head) == nil
 	}
-	if head.Size < 0 || head.Size > maxOpen {
-		return "", &sshError{Code: "openbig"}
+	if head.Problem != "" {
+		return "", &sshError{Code: "remote", Detail: head.Problem}
 	}
-	start, _ := in.Peek(int(min(head.Size, 8000)))
-	name, ok := nameHere(file, start)
-	if !ok {
-		return "", &sshError{Code: "openkind"}
+	start, _ := in.Peek(int(max(0, min(head.Size, wire.Start))))
+	count := io.Discard
+	if saver != nil {
+		if head.Part {
+			return "", &tooBig{shrinks(start)}
+		}
+		name, count = nameSaved(file), progress{&saver.saved}
+		saver.saveSize.Store(head.Size)
+	} else {
+		var ok bool
+		if name, ok = nameHere(file, start); !ok {
+			return "", &sshError{Code: "openkind"}
+		}
+		if head.Size > wire.MaxOpen || head.Part {
+			return "", &sshError{Code: "openbig"}
+		}
+	}
+	if head.Size < 0 {
+		return "", errCutOff
 	}
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", err
 	}
-	n, err := io.Copy(f, io.LimitReader(in, head.Size))
+	n, err := io.Copy(io.MultiWriter(f, count), io.LimitReader(in, head.Size))
 	if err = errors.Join(err, f.Close()); err != nil {
 		return "", err
 	}
@@ -263,38 +320,39 @@ func receive(from io.Reader, file, dir string) (name string, err error) {
 	return name, os.Chmod(f.Name(), 0o400) // what somebody writes into the copy would not reach the server
 }
 
-// openable is what opens as what it is, by content. Anything else without a zero byte is shown as text.
-var openable = map[string][]string{
-	"image/png": {".png"}, "image/jpeg": {".jpg", ".jpeg"}, "image/gif": {".gif"}, "image/webp": {".webp"},
-	"application/pdf": {".pdf"},
-}
-
 // nameHere makes a name for the copy. The system goes by the end of it, so that always fits the content.
 func nameHere(file string, start []byte) (name string, ok bool) {
-	ends := openable[http.DetectContentType(start)]
+	ends := wire.Kind(start)
 	if ends == nil {
-		if bytes.IndexByte(start, 0) >= 0 {
-			return "", false
-		}
-		ends = []string{".txt"}
+		return "", false
 	}
+	name = path.Base(file)
+	if !slices.Contains(ends, strings.ToLower(path.Ext(name))) {
+		name += ends[0]
+	}
+	return cleanName(name), true
+}
+
+// cleanName makes a name that every system takes, and that does not look like another one.
+func cleanName(name string) string {
 	name = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) || r == unicode.ReplacementChar || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return '_' // also the characters that turn the direction of writing around
 		}
 		return r
-	}, path.Base(file))
+	}, name)
 	end := path.Ext(name)
-	if name = strings.TrimSuffix(name, end); !slices.Contains(ends, strings.ToLower(end)) {
-		name, end = name+end, ends[0]
-	}
+	name = strings.TrimSuffix(name, end)
 	if long := []rune(name); len(long) > 80 {
 		name = string(long[:80])
+	}
+	if long := []rune(end); len(long) > 20 {
+		end = string(long[:20])
 	}
 	if first, _, _ := strings.Cut(name, "."); deviceName.MatchString(first) {
 		name = "_" + name
 	}
-	return name + end, true
+	return strings.TrimRight(name+end, ". ") // Windows would leave these out
 }
 
 var deviceName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)?\s*$`) // on Windows
