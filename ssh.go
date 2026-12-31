@@ -36,6 +36,7 @@ type Target struct {
 	User      string `json:"user,omitempty"`  // inside the container
 	Agent     string `json:"agent,omitempty"` // path of our wl-paste
 	Bound     string `json:"bound,omitempty"` // the paste key that Claude Code has learned there, see serverKey
+	Opens     bool   `json:"opens,omitempty"` // links and files that are clicked there open here
 }
 
 var (
@@ -292,8 +293,8 @@ func (t *Target) probe(ctx context.Context, own bool) (engine string, list []con
 const uploadScript = `umask 077; d="${HOME:?}/.cache/wirepaste"; n="$d/upload.$$"; mkdir -p "$d" && cat > "$n" && ` +
 	`[ "$(wc -c < "$n")" -eq %d ] && chmod 700 "$n" && "$n" ` + wire.Flag + ` install %s; s=$?; rm -f "$n"; exit $s`
 
-// install puts our wl-paste next to Claude Code and records where it is.
-func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []string, err error) {
+// install puts our wl-paste next to Claude Code and records where it is. how is for install in agent/install.go.
+func (t *Target) install(ctx context.Context, how ...string) (warnings []string, err error) {
 	out, err := t.run(ctx, t.remote("sh", "-c", `echo; echo "`+wire.Mark+`$(uname -sm)"`), call{})
 	if err != nil {
 		return nil, err
@@ -316,12 +317,10 @@ func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []s
 	if err != nil {
 		return nil, err
 	}
-	key, how := serverKey(), bindOptions(t.Bound)
-	if codex {
-		how = append(how, "codex")
-	}
-	if replace {
-		how = append(how, "replace")
+	key, opens := serverKey(), openHere.Load()
+	how = append(how, bindOptions(t.Bound)...)
+	if opens {
+		how = append(how, "open")
 	}
 	if t.Container != "" {
 		how = append(how, "container")
@@ -342,7 +341,7 @@ func (t *Target) install(ctx context.Context, replace, codex bool) (warnings []s
 	case res.Foreign != "":
 		return nil, &sshError{Code: "foreign", Detail: res.Foreign}
 	}
-	t.Agent, t.Bound = res.Agent, key
+	t.Agent, t.Bound, t.Opens = res.Agent, key, opens
 	return res.Warnings, nil
 }
 

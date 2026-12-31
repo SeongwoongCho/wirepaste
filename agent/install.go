@@ -29,7 +29,8 @@ type installed struct {
 }
 
 // install takes "replace", "container" and "codex", and for Claude Code "key=<paste key>", "drop=<the one before>" and
-// "option" for a Mac.
+// "option" for a Mac. "open" lets the user open links and files on their computer; "noopen=<connection id>" without it
+// takes that back, unless another computer is connected.
 func install(args []string) error {
 	replace, container := has(args, "replace"), has(args, "container")
 	self, err := os.Executable()
@@ -107,7 +108,8 @@ func install(args []string) error {
 	}
 	keys := keybindings(env)
 	unbind(keys, args)
-	if claude || exists(filepath.Dir(keys)) || !codex { // nothing for those who only have Codex
+	settings := claude || exists(filepath.Dir(keys)) || !codex // nothing in there for those who only have Codex
+	if settings {
 		if key := option(args, "key"); key != "" {
 			if w := bind(keys, key); w != "" {
 				res.Warnings = append(res.Warnings, w)
@@ -116,6 +118,11 @@ func install(args []string) error {
 		if has(args, "option") {
 			bind(keys, optionV)
 		}
+	}
+	if has(args, "open") {
+		res.Warnings = append(res.Warnings, setUpOpen(dir, env, settings)...)
+	} else if id := option(args, "noopen"); okID.MatchString(id) && others(id)+elsewhere("") == 0 {
+		forgetOpen(dir, env)
 	}
 	report(res)
 	return nil
@@ -433,9 +440,14 @@ func offset(data []byte, path ...json.RawMessage) (at int) {
 // insertFirst puts text at the start of the last JSON value in path.
 func insertFirst(data []byte, text string, path ...json.RawMessage) []byte {
 	at := offset(data, path...)
-	inner := path[len(path)-1]
+	return insertInto(data, at, at+len(path[len(path)-1]), text)
+}
+
+// insertInto puts text at the start of the JSON object or list between from and to.
+func insertInto(data []byte, from, to int, text string) []byte {
+	inner := data[from:to]
 	open := bytes.IndexAny(inner, "{[") + 1
-	at += open
+	at := from + open
 	rest := bytes.TrimLeft(inner[open:], " \t\r\n")
 	if rest[0] != '}' && rest[0] != ']' {
 		space := inner[open : len(inner)-len(rest)]

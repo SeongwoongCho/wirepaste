@@ -135,6 +135,7 @@ func serve(replace bool) error {
 	}
 	a.keyHosts, a.settings = c.KeyHosts, c.Settings
 	chosenKey.Store(c.Settings.PasteKey)
+	openHere.Store(c.Settings.Open)
 	startDesktop(a)
 	a.mu.Lock() // nothing is saved before the list is complete
 	for _, t := range c.Targets {
@@ -147,6 +148,7 @@ func serve(replace bool) error {
 		a.work.Lock()
 		defer a.work.Unlock()
 		os.RemoveAll(updateDir())
+		forgetOpened(keepOpen)
 	})
 	data, _ := json.Marshal(instance{a.addr, a.token})
 	if err := writeFile(instanceFile(), data, 0o600); err != nil {
@@ -336,21 +338,22 @@ func (a *app) do(action string, req request) (any, error) {
 	return nil, &sshError{Code: "input", Detail: action}
 }
 
-// change takes over what the user has set. Servers that have to learn another key are connected again.
+// change takes over what the user has set. Servers that have to learn something new are connected again.
 func (a *app) change(s settings) error {
 	if s.PasteKey != "" && !okPasteKey(s.PasteKey, runtime.GOOS) {
 		return &sshError{Code: "key", Detail: s.PasteKey}
 	}
-	before := serverKey()
+	key, open := serverKey(), openHere.Load()
 	a.mu.Lock()
 	a.settings = s
 	chosenKey.Store(s.PasteKey)
+	openHere.Store(s.Open)
 	links := append([]*Link{}, a.links...)
 	a.mu.Unlock()
 	a.save()
 	desktopChanged()
 	for _, l := range links {
-		if serverKey() != before {
+		if serverKey() != key || s.Open != open {
 			l.reconnect()
 		}
 	}
@@ -382,9 +385,12 @@ func (a *app) state() object {
 	for _, l := range links {
 		l.mu.Lock()
 		o := object{"id": l.target.ID, "server": Target{Host: l.target.Host, Port: l.target.Port}.name(),
-			"container": l.target.Container, "state": l.state, "sent": l.sent, "peers": l.peers, "warnings": l.warnings, "target": l.target, "address": l.target.address()}
+			"container": l.target.Container, "state": l.state, "sent": l.sent, "opened": l.opened, "peers": l.peers, "warnings": l.warnings, "target": l.target, "address": l.target.address()}
 		if l.err != nil {
 			o["error"] = l.err
+		}
+		if l.unopened != nil {
+			o["unopened"] = l.unopened
 		}
 		if !l.last.IsZero() {
 			o["last"] = l.last.UnixMilli()
@@ -467,7 +473,14 @@ func (a *app) rememberKey(t Target) {
 }
 
 func (a *app) add(ctx context.Context, t Target, replace, refused, codex bool) error {
-	warnings, err := t.install(ctx, replace, codex)
+	var how []string
+	if replace {
+		how = append(how, "replace")
+	}
+	if codex {
+		how = append(how, "codex")
+	}
+	warnings, err := t.install(ctx, how...)
 	if err != nil {
 		return err
 	}
@@ -636,6 +649,7 @@ func (a *app) uninstall(ctx context.Context) []leftover {
 		os.Remove(f)
 	}
 	os.RemoveAll(updateDir())
+	os.RemoveAll(openedDir())
 	removeApp()
 	go func() {
 		time.Sleep(500 * time.Millisecond)

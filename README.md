@@ -12,6 +12,7 @@ window. After that you just paste.
 
 - **From Windows, macOS and Linux.** Claude Code and Codex get the image itself, not a file path.
 - **In the Claude Code session you already have open**, tmux included. Codex has to be started again once.
+- **Links and files open on your computer too**, if you turn that on: Ctrl+click them in Claude Code.
 - **Nothing to configure.** No port forwarding, no edits to your ssh config, nothing to install on the server by hand.
 
 ## Install
@@ -27,6 +28,15 @@ Get the file for your computer from the [latest release](https://github.com/Seon
 Type what you type after `ssh`, for example `me@gpu-box` or `-p 2222 -i key.pem ubuntu@10.0.0.5`, and press **Connect**.
 Then copy a screenshot or an image file, and in Claude Code or Codex press **Ctrl+V** (Windows, Linux) or **Option+V** (macOS,
 where Ctrl+V works too). **Settings** in the window has other keys.
+
+### Links and files
+
+Over SSH, a Ctrl+click on a link in Claude Code ends with `Couldn't open your browser`, and one on a file does nothing. Turn on
+**Settings → Links and files**, and both open on your computer, also in sessions that are open already. Web pages open in your
+browser. Images, PDFs and text files arrive as read-only copies, which are deleted after a day; code and scripts open as text. It is
+off at first, because it also lets the server open such things: see [Security](#security).
+
+`wirepaste-open <address or file>` on the server does the same from a shell.
 
 You can close the window. wirepaste starts when you log in and reconnects by itself. Open it again to add a server, test a
 connection, update or uninstall. On Windows it also has an icon next to the clock, and you can pin it to the taskbar. The server
@@ -74,6 +84,10 @@ that moment and presses Alt+V in its place, which Claude Code on the server has 
 terminal is in front, a server is connected and the clipboard holds an image without text. It asks Windows for this one key and does
 not see any other.
 
+For links, a line in Claude Code's `settings.json` (`BROWSER`) names a program of wirepaste, `wirepaste-open`. For files, Claude Code
+runs `dbus-send` to ask a file manager, so wirepaste puts its own `dbus-send` next to its `wl-paste`; every other call goes on to the
+real one. The app then fetches the file over a second ssh connection, so that a big one does not keep a paste waiting.
+
 If several computers are connected to one account, each session gets the clipboard of the computer it came from. Where the server
 cannot tell them apart, for example behind one router, it asks the one you came to last.
 
@@ -83,6 +97,8 @@ cannot tell them apart, for example behind one router, it asks the one you came 
 not only when you paste.** Connect only to servers you trust.
 
 - Only images are sent, never text. The window counts them, and the log lists every one.
+- **If you turn on Links and files, any such program can also open web pages, images, PDFs and text files on your computer.** Nothing
+  else is opened, and at most ten a minute. The type goes by the content, so a script opens as text and is not run.
 - If your ssh logs in without a question, that is all the app needs. Otherwise it makes its own key, kept in its settings folder. You let it in
   with your password or passphrase, which is used once and never stored, or by running one line on the server yourself. That key can log in as you.
 - Your ssh agent is not forwarded, even if your ssh config says so.
@@ -111,6 +127,9 @@ that a change there is noticed early.
 - On macOS, Option+V reaches Codex only if your terminal uses Option as the Alt or Meta key. Ctrl+V always does. Codex knows no other
   keys than these two.
 - On Windows the app uses the ssh, keys and hosts of Windows itself, not those inside WSL.
+- Links and files: Claude Code has to draw in full screen (`/tui fullscreen`), and tmux needs `set -g mouse on`. A file name in the
+  middle of an answer is often not a link; the ones in tool calls are. Addresses such as `localhost:3000` belong to the server and do not
+  open. Neither do logins that end at one; Claude Code then shows an address and asks for the code, as it does without wirepaste.
 - Claude Code or Codex has to run on the server you connected, not on another one behind it.
 - Codex installed later? Connect the server once more in the window.
 - If the server has a Wayland desktop of its own, the window asks before it sets up Codex, because Codex would then find only the X

@@ -30,6 +30,24 @@ func openURL(url string) error {
 	return nil
 }
 
+// openOutside opens a web page or a file with the program the user has chosen for it. A browser that starts first may
+// keep xdg-open waiting, so after a while no news is good news.
+func openOutside(target string) error {
+	cmd := exec.Command("xdg-open", target)
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	select {
+	case err := <-ended:
+		return err
+	case <-time.After(5 * time.Second):
+		return nil
+	}
+}
+
 // sameUser reads from the kernel which user opened a connection to the window.
 func sameUser(client, server string) bool {
 	data, err := os.ReadFile("/proc/net/tcp")
