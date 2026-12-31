@@ -71,6 +71,47 @@ func openURL(url string) error {
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
+// shellExecuteInfo is SHELLEXECUTEINFOW.
+type shellExecuteInfo struct {
+	size, mask                   uint32
+	window                       uintptr
+	verb, file, parameters, dir  *uint16
+	show                         int32
+	instance, idList, class, key uintptr
+	hotKey                       uint32
+	icon, process                uintptr
+}
+
+// openOutside opens a web page or a file with the program the user has chosen for it.
+func openOutside(target string) error {
+	const (
+		singleThreaded = 2
+		noAsync, noUI  = 0x100, 0x400
+		normal         = 1
+	)
+	verb, _ := syscall.UTF16PtrFromString("open")
+	file, err := syscall.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	// ShellExecute may put the value of a variable where the address says %NAME%, and the server must not learn it.
+	expanded := make([]uint16, 32<<10)
+	n, _, _ := expandVariables.Call(uintptr(unsafe.Pointer(file)), uintptr(unsafe.Pointer(&expanded[0])), uintptr(len(expanded)))
+	if n == 0 || int(n) > len(expanded) || syscall.UTF16ToString(expanded) != target {
+		return errors.New("it contains the name of a variable of this computer")
+	}
+	info := &shellExecuteInfo{mask: noAsync | noUI, verb: verb, file: file, show: normal}
+	info.size = uint32(unsafe.Sizeof(*info))
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	coInitialize.Call(0, singleThreaded)
+	defer coUninitialize.Call()
+	if ok, _, err := shellExecute.Call(uintptr(unsafe.Pointer(info))); ok == 0 {
+		return fmt.Errorf("Windows did not open it: %w", err)
+	}
+	return nil
+}
+
 // Windows does not show the arguments of a program to other ordinary users.
 func sameUser(client, server string) bool { return true }
 
@@ -171,7 +212,7 @@ func removeApp() { os.Remove(startMenuLink()) }
 func deleteApp() {
 	cmd := exec.Command("cmd")
 	noWindow(cmd)
-	once := `ping -n 4 127.0.0.1 >nul & del /q "` + installedExe() + `" "` + filepath.Join(appDir(), "lock") + `" & rmdir /s /q "` + webviewDir() + `" & rmdir "` + appDir() + `"`
+	once := `ping -n 4 127.0.0.1 >nul & del /q "` + installedExe() + `" "` + filepath.Join(appDir(), "lock") + `" & rmdir /s /q "` + webviewDir() + `" "` + openedDir() + `" & rmdir "` + appDir() + `"`
 	cmd.SysProcAttr.CmdLine = `cmd /c ` + once + ` & if exist "` + appDir() + `" (` + once + `)`
 	cmd.Dir = os.TempDir()
 	cmd.Start()
@@ -201,7 +242,9 @@ var (
 	globalLock       = kernel32.NewProc("GlobalLock")
 	globalUnlock     = kernel32.NewProc("GlobalUnlock")
 	globalSize       = kernel32.NewProc("GlobalSize")
+	expandVariables  = kernel32.NewProc("ExpandEnvironmentStringsW")
 	moveMemory       = kernel32.NewProc("RtlMoveMemory")
+	shellExecute     = shell32.NewProc("ShellExecuteExW")
 	dragQueryFile    = shell32.NewProc("DragQueryFileW")
 )
 

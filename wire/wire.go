@@ -10,5 +10,5 @@ const (
 
 	// AgentVersion goes up with every change to the agent, and the app then replaces older ones on the
 	// servers. A newer agent has to keep working with older apps: several computers can share an account.
-	AgentVersion = 1
+	AgentVersion = 2
 )

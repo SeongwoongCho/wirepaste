@@ -61,6 +61,12 @@ func openURL(url string) error {
 	return cmd.Run()
 }
 
+// openOutside opens a web page or a file with the program the user has chosen for it.
+func openOutside(target string) error {
+	_, err := output(slow, "open", target)
+	return err
+}
+
 func sameUser(client, server string) bool { return true }
 
 func agentFile() string {

@@ -10,6 +10,7 @@ import (
 // settings are what the user can change in the window.
 type settings struct {
 	PasteKey      string `json:"pasteKey,omitempty"`      // such as "alt+v"; empty is the default of this system
+	Open          bool   `json:"open,omitempty"`          // links and files that are clicked on a server open here
 	NoTray        bool   `json:"noTray,omitempty"`        // Windows: no icon next to the clock
 	HideMinimized bool   `json:"hideMinimized,omitempty"` // Windows: a minimized window leaves the taskbar
 }

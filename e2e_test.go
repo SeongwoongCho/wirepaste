@@ -433,6 +433,182 @@ func TestE2E(t *testing.T) {
 	}
 }
 
+// click runs a program on the server the way Claude Code does, in a session that came from the given address.
+func (l *lab) click(from string, args ...string) (string, error) {
+	cmd := exec.Command("sh", append([]string{"-c", `exec "$@"`, "sh"}, args...)...)
+	cmd.Env = []string{"HOME=" + l.server, "PATH=" + l.server + "/.local/bin:/usr/bin:/bin"}
+	if from != "" {
+		cmd.Env = append(cmd.Env, "SSH_CONNECTION="+from+" 5 127.0.0.1 22")
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (l *lab) clickFile(from, file string) (string, error) {
+	return l.click(from, "dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call",
+		"/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:file://"+file, "string:")
+}
+
+// watchOpened makes the computer write down what it is asked to open.
+func (c *computer) watchOpened() {
+	c.write(filepath.Join(c.home, "bin", "xdg-open"), "#!/bin/sh\necho \"$1\" >> "+c.home+"/opened\n", 0o755)
+}
+
+// opened returns what the computer was asked to open last.
+func (c *computer) opened() string {
+	data, _ := os.ReadFile(filepath.Join(c.home, "opened"))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return lines[len(lines)-1]
+}
+
+func TestE2EOpen(t *testing.T) {
+	l := newLab(t)
+	os.MkdirAll(filepath.Join(l.server, ".local", "bin"), 0o755)
+	const mine = "{\n  \"tui\": \"fullscreen\",\n  \"env\": {\n    \"A\": \"1\"\n  }\n}\n"
+	settings := l.write(filepath.Join(l.server, ".claude", "settings.json"), mine, 0o600)
+	pc, other := l.newComputer("pc", "127.0.0.2", ""), l.newComputer("other", "127.0.0.3", "")
+	before := listing(l.server)
+	link := filepath.Join(l.server, ".local", "bin", "wirepaste-open")
+	pc.start()
+	pc.watchOpened()
+	pc.connect()
+	if exists(link) {
+		t.Fatal("set up before the user has turned it on")
+	}
+	turn := func(on bool) {
+		t.Helper()
+		pc.ok("settings", object{"settings": object{"open": on}})
+		l.until(fmt.Sprint("turned to ", on), func() bool {
+			target, _ := pc.link()["target"].(map[string]any)
+			return (target["opens"] == true) == on && pc.link()["state"] == "connected"
+		})
+	}
+	turn(true)
+	if data, _ := os.ReadFile(settings); !strings.Contains(string(data), `"BROWSER": "`+link+`"`) {
+		t.Errorf("settings.json: %s", data)
+	}
+	if w := pc.link()["warnings"]; w != nil && len(w.([]any)) != 0 {
+		t.Error("warnings:", w)
+	}
+
+	// ---- links
+	const page = "https://example.com/a?b=1&c='$HOME'"
+	if out, err := l.click("127.0.0.2", "wirepaste-open", page); err != nil {
+		t.Fatal(out, err)
+	}
+	l.until("the page is open", func() bool { return pc.opened() == page })
+	if out, err := l.click("127.0.0.2", "wirepaste-open", "http://localhost:3000"); err == nil || !strings.Contains(out, "server itself") {
+		t.Error("localhost:", out, err)
+	}
+
+	// ---- files
+	picture := append(pc.copy(300), bytes.Repeat([]byte("a picture "), 500_000)...)
+	for name, c := range map[string]struct{ text, want string }{
+		"plot 'a' $b.png": {string(picture), "plot 'a' $b.png"},
+		"run.sh":          {"#!/bin/sh\necho hi\n", "run.sh.txt"},
+	} {
+		file := l.write(filepath.Join(l.server, "work", name), c.text, 0o600)
+		if out, err := l.clickFile("127.0.0.2", file); err != nil {
+			t.Fatal(out, err)
+		}
+		l.until(name+" is open", func() bool { return filepath.Base(pc.opened()) == c.want })
+		if got, _ := os.ReadFile(pc.opened()); string(got) != c.text {
+			t.Errorf("%s: got %d bytes, want %d", name, len(got), len(c.text))
+		}
+	}
+	l.until("counted", func() bool { return pc.link()["opened"] == 3.0 })
+	zip := l.write(filepath.Join(l.server, "work", "a.zip"), "PK\x03\x04\x00\x00", 0o600)
+	l.clickFile("127.0.0.2", zip)
+	l.until("the window says why not", func() bool {
+		e, _ := pc.link()["unopened"].(map[string]any)
+		return e["code"] == "openkind" && e["name"] == "a.zip"
+	})
+	big := l.write(filepath.Join(l.server, "work", "big.txt"), strings.Repeat("0123456789abcde\n", 1<<20), 0o600)
+	l.clickFile("127.0.0.2", big)
+	small := pc.copy(20)
+	l.wants("a paste while a big file is on its way", "127.0.0.2", small)
+	l.until("the big file is open", func() bool { return filepath.Base(pc.opened()) == "big.txt" })
+	if pc.link()["unopened"] != nil {
+		t.Error("still complains")
+	}
+
+	// ---- a second computer, where it is off
+	other.start()
+	other.watchOpened()
+	other.connect()
+	last := pc.opened()
+	if out, err := l.click("127.0.0.3", "wirepaste-open", "https://example.com/other"); err == nil || !strings.Contains(out, "turned off") {
+		t.Error("it is off there:", out, err)
+	}
+	pc.ok("settings", object{"settings": object{}})
+	if out, err := l.click("127.0.0.2", "wirepaste-open", "https://example.com/late"); err == nil {
+		t.Error("turned off, and still opens:", out)
+	}
+	time.Sleep(time.Second)
+	if pc.opened() != last || other.opened() != "" {
+		t.Error("opened:", pc.opened(), other.opened())
+	}
+	turn(false)
+	if !exists(link) {
+		t.Error("taken away while another computer is connected")
+	}
+	other.ok("remove", object{"id": other.link()["id"]})
+
+	// ---- nothing stays
+	turn(true)
+	turn(false)
+	if exists(link) {
+		t.Error("still there after it was turned off")
+	}
+	if data, _ := os.ReadFile(settings); string(data) != mine {
+		t.Errorf("settings.json is not what it was: %s", data)
+	}
+	turn(true)
+	if left := pc.ok("uninstall", nil)["left"].([]any); len(left) != 0 {
+		t.Error("left:", left)
+	}
+	os.RemoveAll(filepath.Join(l.server, "work"))
+	if data, _ := os.ReadFile(settings); string(data) != mine || listing(l.server) != before {
+		t.Errorf("on the server:\n%s\nbefore:\n%s\nsettings.json: %s", listing(l.server), before, data)
+	}
+	if exists(filepath.Join(pc.home, ".config", "wirepaste")) {
+		t.Error("left on the computer:", listing(filepath.Join(pc.home, ".config", "wirepaste")))
+	}
+}
+
+// A stand-in for docker shows whether requests and files get through "docker exec", where nothing tells that the user
+// came over ssh.
+func TestE2EOpenInContainer(t *testing.T) {
+	l := newLab(t)
+	l.write(filepath.Join(l.server, ".local", "bin", "docker"), `#!/bin/sh
+case "$1" in
+ps) echo "box|image";;
+exec) shift; [ "$1" = -i ] && shift; [ "$1" = box ] || exit 1; shift; exec env -u SSH_CONNECTION -u SSH_CLIENT "$@";;
+esac
+`, 0o755)
+	for _, file := range []string{".bashrc", ".zshenv"} {
+		l.write(filepath.Join(l.server, file), "PATH=\"$HOME/.local/bin:$PATH\"\n", 0o600)
+	}
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	pc.start()
+	pc.watchOpened()
+	pc.ok("settings", object{"settings": object{"open": true}})
+	_, e := pc.api("probe", object{"address": "lab"})
+	r := pc.ok("probe", object{"address": "lab", "trust": e.Fingerprint})
+	target := r["target"].(map[string]any)
+	target["container"], target["engine"] = "box", "docker"
+	pc.ok("add", object{"target": target})
+	pc.connected()
+	file := l.write(filepath.Join(l.server, "it's a \"note\"\n한.md"), "hello", 0o600)
+	if out, err := l.click("", "wirepaste-open", file); err != nil {
+		t.Fatal(out, err)
+	}
+	l.until("the file is open", func() bool { return filepath.Base(pc.opened()) == "it's a _note__한.md.txt" })
+	if got, _ := os.ReadFile(pc.opened()); string(got) != "hello" {
+		t.Errorf("got %q", got)
+	}
+}
+
 func readAll(r *http.Response) string {
 	defer r.Body.Close()
 	var b bytes.Buffer
@@ -845,6 +1021,85 @@ func TestE2EClaude(t *testing.T) {
 		time.Sleep(time.Second)
 		return w.shows("[Image #2]")
 	})
+}
+
+// What Claude Code runs after a click is not documented, so CI tries it every week with the latest version.
+func TestE2EClaudeClick(t *testing.T) {
+	l := newLab(t)
+	project := l.project("claude")
+	note := l.write(filepath.Join(project, "note.md"), "hello\n", 0o600)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/messages") {
+			http.NotFound(w, r)
+			return
+		}
+		block, delta, stop := object{"type": "text", "text": ""}, object{"type": "text_delta", "text": "ALL DONE https://example.com/page?a=1&b=2"}, "end_turn"
+		if bytes.Contains(body, []byte(`"name":"Read"`)) && !bytes.Contains(body, []byte(`"tool_result"`)) {
+			input, _ := json.Marshal(object{"file_path": note})
+			block, delta, stop = object{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": object{}}, object{"type": "input_json_delta", "partial_json": string(input)}, "tool_use"
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range []object{
+			{"type": "message_start", "message": object{"id": "m", "type": "message", "role": "assistant", "model": "claude", "content": []any{}, "usage": object{"input_tokens": 1, "output_tokens": 1}}},
+			{"type": "content_block_start", "index": 0, "content_block": block},
+			{"type": "content_block_delta", "index": 0, "delta": delta},
+			{"type": "content_block_stop", "index": 0},
+			{"type": "message_delta", "delta": object{"stop_reason": stop}, "usage": object{"output_tokens": 1}},
+			{"type": "message_stop"},
+		} {
+			data, _ := json.Marshal(e)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], data)
+		}
+	}))
+	t.Cleanup(model.Close)
+	l.write(filepath.Join(l.server, ".claude.json"), `{"hasCompletedOnboarding":true,"theme":"dark","customApiKeyResponses":{"approved":["not-a-real-key"]},`+
+		`"projects":{"`+project+`":{"hasTrustDialogAccepted":true}}}`, 0o600)
+	l.write(filepath.Join(l.server, ".claude", "settings.json"), `{"tui":"fullscreen"}`, 0o600)
+	pc := l.newComputer("pc", "127.0.0.2", "")
+	pc.start()
+	pc.watchOpened()
+	w := pc.terminal("cd " + project + "; FORCE_HYPERLINK=1 ANTHROPIC_BASE_URL=" + model.URL + " ANTHROPIC_API_KEY=not-a-real-key DISABLE_AUTOUPDATER=1 claude \"read the note\"; sleep 60")
+	l.until("Claude Code has answered", func() bool { return w.shows("ALL DONE https") })
+	click := func(button int, texts ...string) { // the last line with all of these, at the last one
+		lines := strings.Split(w.screen(), "\n")
+		for y := len(lines) - 1; y >= 0; y-- {
+			at := strings.Index(lines[y], texts[len(texts)-1])
+			if strings.Contains(lines[y], texts[0]) && at >= 0 && !strings.Contains(lines[y], "❯") {
+				x := len([]rune(lines[y][:at])) + 3
+				w.keys("-l", fmt.Sprintf("\x1b[<%d;%d;%dM", button, x, y+1))
+				time.Sleep(100 * time.Millisecond)
+				w.keys("-l", fmt.Sprintf("\x1b[<%d;%d;%dm", button, x, y+1))
+				return
+			}
+		}
+	}
+	const plain, ctrl = 0, 16
+	click(ctrl, "ALL DONE", "example.com")
+	l.until("it opens no browser without this app", func() bool { return w.shows("open your browser") })
+	pc.connect()
+	pc.ok("settings", object{"settings": object{"open": true}})
+	l.until("it is set up", func() bool {
+		return exists(filepath.Join(l.server, ".local", "bin", "wirepaste-open")) && pc.link()["state"] == "connected"
+	})
+	tries := 0
+	try := func(want string, texts ...string) func() bool { // Claude Code notices the new setting after a moment
+		return func() bool {
+			if tries++; tries%3 == 1 {
+				click(ctrl, texts...)
+			}
+			time.Sleep(time.Second)
+			return strings.HasSuffix(pc.opened(), want)
+		}
+	}
+	l.until("the page opens in the same session", try("https://example.com/page?a=1&b=2", "ALL DONE", "example.com"))
+	click(plain, "Read 1 file", "Read 1")
+	l.until("the file is on the screen", func() bool { return w.shows("Read(") })
+	tries = 0
+	l.until("the file opens", try("/note.md.txt", "Read(", "note.md"))
+	if got, _ := os.ReadFile(pc.opened()); string(got) != "hello\n" {
+		t.Errorf("got %q", got)
+	}
 }
 
 func TestE2ECodex(t *testing.T) {

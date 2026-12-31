@@ -7,18 +7,21 @@
 //
 //	Claude Code -> wl-paste -> unix socket -> "wl-paste --wirepaste run" -> ssh -> desktop app
 //
-// Codex talks to a Wayland desktop instead, and "run" plays that part too. See wayland.go.
+// Codex talks to a Wayland desktop instead, and "run" plays that part too. See wayland.go. For links and files that the
+// user clicks, see open.go.
 //
 // The app itself runs it as "wl-paste --wirepaste <command>":
 //
 //	run        holds one connection; stdin and stdout are the ssh link
 //	install    copies itself into a folder of the user's PATH
+//	read       sends a file that the user has clicked
 //	check      looks for wl-paste the way a terminal does and fetches the clipboard once
 //	uninstall  removes what install created
 //
 // Lines on the link, agent to app: "READY <version>", "PEERS <n>", "TYPES <id>", "GET <id>",
-// "PNG <id>". App to agent: "<id> <MIME type>|none" for TYPES, "<id> <base64>|none" for the image as it is
-// (GET) or as a PNG, and an empty line every few seconds to show that it is still there.
+// "PNG <id>", "OPEN <id> <base64>" with a web address or the full path of a file. App to agent: "<id> <MIME type>|none"
+// for TYPES, "<id> <base64>|none" for the image as it is (GET) or as a PNG, "<id> ok" or the reason why not for OPEN,
+// and an empty line every few seconds to show that it is still there.
 package main
 
 import (
@@ -61,6 +64,14 @@ const (
 )
 
 func main() {
+	switch filepath.Base(os.Args[0]) {
+	case opener:
+		openCommand(os.Args[1:])
+		return
+	case dbusSend:
+		dbusSendCommand(os.Args[1:])
+		return
+	}
 	if len(os.Args) < 3 || os.Args[1] != flag {
 		wlPaste(os.Args[1:])
 		return
@@ -71,6 +82,8 @@ func main() {
 		err = run(connection(args), age(args))
 	case "install":
 		err = install(args)
+	case "read":
+		err = read(args)
 	case "check":
 		err = check(connection(args))
 	case "env": // started by shellEnv through the user's shell
@@ -112,6 +125,8 @@ func age(args []string) time.Duration {
 var (
 	okID   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{8}$`)
 	okLink = regexp.MustCompile(`^([0-9a-f]{8}-){3}[0-9a-f]{8}$`)
+
+	okTarget = regexp.MustCompile(`^[A-Za-z0-9+/]+=*$`)
 )
 
 func fatal(v any) {
@@ -420,12 +435,23 @@ func removeDead() {
 
 func (d *desktop) serve(c net.Conn) (alive bool) {
 	c.SetDeadline(time.Now().Add(time.Second))
-	buf := make([]byte, 16)
-	n, _ := c.Read(buf)
-	verb, limit := string(buf[:n]), imageTimeout
+	buf := make([]byte, 16<<10)
+	n, err := c.Read(buf)
+	for err == nil && bytes.HasPrefix(buf[:n], []byte("OPEN ")) && buf[n-1] != '\n' && n < len(buf) {
+		var more int
+		more, err = c.Read(buf[n:])
+		n += more
+	}
+	verb, target, _ := strings.Cut(strings.TrimSuffix(string(buf[:n]), "\n"), " ")
+	limit := imageTimeout
 	switch verb {
 	case "TYPES":
 		limit = typesTimeout
+	case "OPEN":
+		if limit = typesTimeout; !okTarget.MatchString(target) {
+			return true
+		}
+		target = " " + target
 	case "GET", "PNG":
 	default:
 		return true
@@ -433,7 +459,7 @@ func (d *desktop) serve(c net.Conn) (alive bool) {
 	expired := time.After(limit)
 	c.SetDeadline(time.Now().Add(limit + time.Second))
 	d.nextID++
-	fmt.Printf("%s %d\n", verb, d.nextID)
+	fmt.Printf("%s %d%s\n", verb, d.nextID, target)
 	want := []byte(fmt.Sprintf("%d ", d.nextID))
 	for {
 		select {
@@ -470,7 +496,7 @@ func wlPaste(args []string) {
 	// This server may be a desktop itself. Whoever sits in front of it wants its own clipboard.
 	s := session(os.Environ())
 	if s.wayland() && (verb == "" || s.from() == "") {
-		execRealWlPaste(args)
+		execReal(program, args, s)
 	}
 	if verb == "" {
 		fatal("only --list-types and --type image/... are supported")
@@ -515,10 +541,11 @@ func query(verb string, names []string) (payload, link string, _ error) {
 	return "", "", errors.New("the desktop app is not connected")
 }
 
-func execRealWlPaste(args []string) {
+// execReal goes on as the program whose name we have taken. It returns only if there is none.
+func execReal(name string, args []string, env session) {
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if p := filepath.Join(dir, "wl-paste"); exists(p) && !ours(p) {
-			syscall.Exec(p, append([]string{"wl-paste"}, args...), os.Environ())
+		if p := filepath.Join(dir, name); exists(p) && !ours(p) {
+			syscall.Exec(p, append([]string{name}, args...), env)
 		}
 	}
 }
@@ -594,6 +621,7 @@ func uninstall(id string, args []string) error {
 		env := shellEnv(true) // needs self
 		forgetCodex(env)
 		unbind(keybindings(env), args)
+		forgetOpen(filepath.Dir(self), env)
 		if err := os.Remove(self); err != nil {
 			return err
 		}

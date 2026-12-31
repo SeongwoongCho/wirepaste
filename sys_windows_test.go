@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -125,5 +126,50 @@ func TestAutostartAndShortcut(t *testing.T) {
 	defer os.Remove(startMenuLink())
 	if got := powershell(t, "(New-Object -ComObject WScript.Shell).CreateShortcut('"+startMenuLink()+"').TargetPath"); !strings.EqualFold(got, self) {
 		t.Errorf("the shortcut opens %q, want %q", got, self)
+	}
+}
+
+// The test is also the program that Windows starts in it, see TestOpenOutside.
+func init() {
+	if len(os.Args) == 4 && os.Args[1] == "--opened" {
+		os.WriteFile(os.Args[2], []byte(os.Args[3]), 0o600)
+		os.Exit(0)
+	}
+}
+
+func TestOpenOutside(t *testing.T) {
+	onlyInCI(t)
+	const class = `HKCU\Software\Classes\wirepaste-test`
+	out := filepath.Join(t.TempDir(), "opened")
+	self, _ := os.Executable()
+	defer exec.Command("reg", "delete", class, "/f").Run()
+	for _, args := range [][]string{
+		{"add", class, "/v", "URL Protocol", "/d", "", "/f"},
+		{"add", class + `\shell\open\command`, "/ve", "/d", `"` + self + `" --opened "` + out + `" "%1"`, "/f"},
+	} {
+		if text, err := exec.Command("reg", args...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+	}
+	t.Setenv("DB_PASSWORD", "secret")
+	for _, address := range []string{"wirepaste-test://x/?a=%OS%", "wirepaste-test://x/%db_password%20"} {
+		if err := openOutside(address); err == nil {
+			t.Error("the server learns what a variable holds:", address)
+		}
+	}
+	const address = "wirepaste-test://x/%20%ED%95%9C?a=1&b=100%"
+	if err := openOutside(address); err != nil {
+		t.Fatal(err)
+	}
+	var got []byte
+	for i := 0; i < 100 && len(got) == 0; i++ {
+		time.Sleep(100 * time.Millisecond)
+		got, _ = os.ReadFile(out)
+	}
+	if string(got) != address {
+		t.Errorf("got %q, want %q", got, address)
+	}
+	if err := openOutside(filepath.Join(t.TempDir(), "nothing.txt")); err == nil {
+		t.Error("opened a file that is not there")
 	}
 }

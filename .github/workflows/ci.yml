@@ -45,6 +45,8 @@ jobs:
       - run: |
           go test ./agent -run '^$' -fuzz FuzzWithKey -fuzztime 10s
           go test ./agent -run '^$' -fuzz FuzzCodexConfig -fuzztime 20s
+          go test ./agent -run '^$' -fuzz FuzzBrowserSetting -fuzztime 20s
+          go test . -run '^$' -fuzz FuzzNameHere -fuzztime 10s
           go test . -run '^$' -fuzz FuzzDecodeDIB -fuzztime 20s
           go test . -run '^$' -fuzz FuzzOrientation -fuzztime 10s
   desktop:

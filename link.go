@@ -27,6 +27,8 @@ type Link struct {
 	done   chan struct{}
 	again  chan struct{} // the user does not want to wait for the next try
 
+	opening sync.WaitGroup // links and files on their way to this computer
+
 	mu       sync.Mutex
 	target   Target
 	state    string // connecting, connected, error
@@ -35,6 +37,8 @@ type Link struct {
 	peers    int // other computers connected to the same account
 	sent     int
 	last     time.Time
+	opened   int
+	unopened *unopened // the last link or file, if it did not open
 	since    time.Time // when the user came to this computer: login, wake-up or "Use this computer"
 }
 
@@ -99,6 +103,7 @@ func (l *Link) arrived() {
 
 func (l *Link) loop(ctx context.Context) {
 	defer close(l.done)
+	defer l.opening.Wait()
 	for fails := 0; ; {
 		begin, repaired := time.Now(), false
 		connected, err := l.connect(ctx)
@@ -197,7 +202,11 @@ func agentKeys(ctx context.Context) string {
 // repair installs the program on the server again: a container was recreated, or this app is newer.
 func (l *Link) repair(ctx context.Context) *sshError {
 	t := l.get()
-	warnings, err := t.install(ctx, false, false)
+	var how []string
+	if t.Opens {
+		how = append(how, "noopen="+l.id)
+	}
+	warnings, err := t.install(ctx, how...)
 	if err != nil {
 		var e *sshError
 		if !errors.As(err, &e) {
@@ -219,7 +228,7 @@ const (
 
 // connect holds one connection. The error is never nil.
 func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
-	t := l.get()
+	t, whole := l.get(), ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if t.Agent == "" {
@@ -288,7 +297,7 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 		switch {
 		case verb == "READY" && !connected:
 			tooSlow.Stop()
-			if n < wire.AgentVersion || t.Bound != serverKey() { // the second one: the user has chosen another key
+			if n < wire.AgentVersion || t.Bound != serverKey() || t.Opens != openHere.Load() { // the settings have changed
 				outcome = &sshError{Code: "old"}
 				break
 			}
@@ -308,6 +317,9 @@ func (l *Link) connect(ctx context.Context) (connected bool, _ *sshError) {
 				mime = "none"
 			}
 			send(value + " " + mime)
+		case verb == "OPEN":
+			id, target, _ := strings.Cut(value, " ")
+			send(id + " " + l.opens(whole, target)) // a file may still be on its way when this connection ends
 		case verb == "GET", verb == "PNG":
 			image, err := clipboardImage()
 			if err == nil && len(image) > 0 && verb == "PNG" {
